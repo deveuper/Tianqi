@@ -1,0 +1,682 @@
+/**
+ * Store IPC handlers: prompts + skills + xue + extensions.
+ * Phase 3.5: extracted from src/main/index.ts registerIpc().
+ */
+
+import { ipcMain } from "electron";
+import { ipcChannels } from "../../shared/ipc";
+import type { CreatePiPromptTemplateInput, PiPromptTemplateSummary, PromptStoreItem, PromptStoreRawItem, PromptStoreSearchResponse, PromptStoreSearchResult } from "../../shared/types";
+import type { AppLogger } from "../logging/AppLogger";
+import type { PromptManager } from "../prompts/PromptManager";
+import type { SkillManager } from "../skills/SkillManager";
+import type { XuePromptManager } from "../prompts/XuePromptManager";
+import type { ExtensionManager } from "../extensions/ExtensionManager";
+import type { ProjectResourceManager } from "../projects/ProjectResourceManager";
+import type { ConfigManager } from "../config/ConfigManager";
+import { getPiPackageCatalog } from "../extensions/piPackageCatalog";
+import { isBuiltInExtensionName } from "../extensions/builtInExtensions";
+
+export type StoreIpcDeps = {
+	promptManager: PromptManager;
+	skillManager: SkillManager;
+	xuePromptManager: XuePromptManager;
+	extensionManager: ExtensionManager;
+	projectResourceManager: ProjectResourceManager;
+	/** Project trust is checked before any store write; optional keeps isolated IPC tests lightweight. */
+	configManager?: ConfigManager;
+	projectTrustPath?: (projectRoot: string, projectId: string) => string;
+	appLogger: AppLogger;
+	mainCopy: (key: string, params?: Record<string, string | number>) => string;
+	translatePackageDescription?: (name: string, description: string) => Promise<string>;
+};
+
+export function registerStoreIpc({ promptManager, skillManager, xuePromptManager, extensionManager, projectResourceManager, configManager, projectTrustPath, appLogger, mainCopy, translatePackageDescription }: StoreIpcDeps): void {
+	const requireText = (value: unknown, label: string, maxLength = 4096): string => {
+		if (typeof value !== "string" || !value.trim() || value.length > maxLength) {
+			throw new Error(`Invalid ${label}.`);
+		}
+		return value;
+	};
+	const requireString = (value: unknown, label: string, maxLength: number): string => {
+		if (typeof value !== "string" || value.length > maxLength) {
+			throw new Error(`Invalid ${label}.`);
+		}
+		return value;
+	};
+	const promptInput = (value: unknown): CreatePiPromptTemplateInput => {
+		if (typeof value !== "object" || value === null || Array.isArray(value)) {
+			throw new Error("Invalid prompt input.");
+		}
+		const name = "name" in value ? requireString(value.name, "prompt name", 256) : "";
+		const description = "description" in value ? requireString(value.description, "prompt description", 4096) : "";
+		return { name, description };
+	};
+	const projectRoot = (projectId: unknown): string => {
+		if (typeof projectId !== "string" || !projectId.trim() || projectId.length > 256) {
+			throw new Error("Invalid project id.");
+		}
+		return projectResourceManager.getProjectRoot(projectId.trim());
+	};
+	type ProjectInstallTarget = { id: string; root: string };
+	const projectInstallTarget = async (projectId: unknown): Promise<ProjectInstallTarget | undefined> => {
+		if (projectId === undefined || projectId === "") return undefined;
+		const validProjectId = typeof projectId === "string" ? projectId.trim() : "";
+		if (!validProjectId || validProjectId.length > 256) throw new Error("Invalid project id.");
+		const root = await projectResourceManager.resolveProjectRoot(validProjectId);
+		if (!configManager) throw new Error(mainCopy("mainProjectResource.projectNotTrusted"));
+		const trustPath = projectTrustPath?.(root, validProjectId) ?? root;
+		const trusted = await configManager.getProjectTrustDecision(trustPath);
+		if (trusted !== true) throw new Error(mainCopy("mainProjectResource.projectNotTrusted"));
+		return { id: validProjectId, root };
+	};
+
+	// ── Prompt Templates ──
+	ipcMain.handle(ipcChannels.promptsList, () => promptManager.list());
+	// 编辑内置模板时先创建用户副本（fork）再写入内容，渲染层编辑流程依赖此通道。
+	ipcMain.handle(ipcChannels.promptsCreate, async (_event, input: unknown) => {
+		const validInput = promptInput(input);
+		const result = await promptManager.create(validInput);
+		void appLogger.info("prompt", "Prompt template created", { name: validInput.name });
+		return result;
+	});
+	ipcMain.handle(ipcChannels.promptsDelete, async (_event, filePath: unknown) => {
+		const validPath = requireText(filePath, "prompt path", 32_768);
+		await promptManager.delete(validPath);
+		void appLogger.info("prompt", "Prompt template deleted", { filePath: validPath });
+	});
+	ipcMain.handle(ipcChannels.promptsOpenFolder, () => promptManager.openFolder());
+	ipcMain.handle(ipcChannels.promptsEdit, async (_event, filePath: unknown, content?: unknown) => {
+		const validPath = requireText(filePath, "prompt path", 32_768);
+		if (content !== undefined) {
+			const validContent = requireString(content, "prompt content", 4 * 1024 * 1024);
+			await promptManager.writeContent(validPath, validContent);
+			return;
+		}
+		return promptManager.readContent(validPath);
+	});
+	ipcMain.handle(ipcChannels.promptsListByProject, async (_event, projectId: unknown) => {
+		return promptManager.listByProject(projectRoot(projectId));
+	});
+	ipcMain.handle(ipcChannels.promptsCreateInProject, async (_event, projectId: unknown, input: unknown) => {
+		const validInput = promptInput(input);
+		const root = projectRoot(projectId);
+		const result = await promptManager.createInProject(root, validInput);
+		void appLogger.info("prompt", "Project prompt template created", {
+			projectId,
+			name: validInput.name,
+		});
+		return result;
+	});
+	ipcMain.handle(ipcChannels.promptsDeleteInProject, async (_event, projectId: unknown, name: unknown) => {
+		const validName = requireText(name, "project prompt name", 256);
+		const root = projectRoot(projectId);
+		await promptManager.deleteFromProject(root, validName);
+		void appLogger.info("prompt", "Project prompt template deleted", { projectId, name: validName });
+	});
+	ipcMain.handle(ipcChannels.promptsRename, async (_event, oldName: unknown, newName: unknown) => {
+		const validOldName = requireText(oldName, "old prompt name", 256);
+		const validNewName = requireText(newName, "new prompt name", 256);
+		const result = await promptManager.rename(validOldName, validNewName);
+		void appLogger.info("prompt", "Prompt template renamed", {
+			oldName: validOldName,
+			newName: validNewName,
+		});
+		return result;
+	});
+	ipcMain.handle(ipcChannels.promptsRenameInProject, async (_event, projectId: unknown, oldName: unknown, newName: unknown) => {
+		const validOldName = requireText(oldName, "old project prompt name", 256);
+		const validNewName = requireText(newName, "new project prompt name", 256);
+		const result = await promptManager.renameInProject(projectRoot(projectId), validOldName, validNewName);
+		void appLogger.info("prompt", "Project prompt template renamed", {
+			projectId,
+			oldName: validOldName,
+			newName: validNewName,
+		});
+		return result;
+	});
+	ipcMain.handle(ipcChannels.promptsToggle, async (_event, filePath: unknown, enabled: unknown) => {
+		const validPath = requireText(filePath, "prompt path", 32_768);
+		if (typeof enabled !== "boolean") throw new Error("Invalid prompt toggle input.");
+		const result = await promptManager.toggle(validPath, enabled);
+		void appLogger.info("prompt", "Prompt template toggled", { filePath: validPath, enabled });
+		return result;
+	});
+	ipcMain.handle(ipcChannels.promptsToggleInProject, async (_event, projectId: unknown, name: unknown, enabled: unknown) => {
+		const validName = requireText(name, "project prompt name", 256);
+		if (typeof enabled !== "boolean") {
+			throw new Error("Invalid project prompt toggle input.");
+		}
+		const result = await promptManager.toggleInProject(projectRoot(projectId), validName, enabled);
+		void appLogger.info("prompt", "Project prompt template toggled", {
+			projectId,
+			name: validName,
+			enabled,
+		});
+		return result;
+	});
+
+	// ── Prompt Store (prompts.chat) ──────────────────────────────────────
+	const PROMPT_STORE_BASE = "https://prompts.chat/api";
+
+	/** 将 prompts.chat 原始 prompt 条目扁平化为 UI 消费的格式 */
+	function flattenPromptItem(raw: PromptStoreRawItem): PromptStoreItem {
+		return {
+			id: raw.id,
+			title: raw.title,
+			description: raw.description,
+			content: raw.content,
+			type: raw.type,
+			author: raw.author?.name ?? "",
+			category: raw.category?.name ?? "",
+			tags: raw.tags?.map((t) => t.tag?.name).filter(Boolean) ?? [],
+			votes: raw.voteCount ?? 0,
+			createdAt: raw.createdAt,
+		};
+	}
+
+	/** 将 prompts.chat 的命名变量转换为 pi 的位置参数 */
+	function convertStoreVarsToPiVars(content: string): { converted: string; argumentHint: string; varCount: number } {
+		const varMap = new Map<string, { index: number; hasDefault: boolean; defaultVal?: string }>();
+		let nextIndex = 1;
+		const scanRegex = /\$\{([a-zA-Z_]\w*)(?::(.*?))?\}/g;
+		let scanMatch: RegExpExecArray | null;
+		while ((scanMatch = scanRegex.exec(content)) !== null) {
+			const varName = scanMatch[1];
+			if (!varMap.has(varName)) {
+				varMap.set(varName, {
+					index: nextIndex++,
+					hasDefault: scanMatch[2] !== undefined,
+					defaultVal: scanMatch[2],
+				});
+			}
+		}
+		if (varMap.size === 0) {
+			return { converted: content, argumentHint: "", varCount: 0 };
+		}
+		let converted = content.replace(/\$\{([a-zA-Z_]\w*)(?::(.*?))?\}/g, (_match, varName: string, defaultVal?: string) => {
+			const info = varMap.get(varName)!;
+			if (defaultVal !== undefined) {
+				return `\${${info.index}:-${defaultVal}}`;
+			}
+			return `$${info.index}`;
+		});
+		const hints: string[] = [];
+		for (let i = 1; i < nextIndex; i++) {
+			const entry = Array.from(varMap.entries()).find(([, v]) => v.index === i);
+			if (!entry) continue;
+			const [varName, info] = entry;
+			if (info.hasDefault) {
+				hints.push(`[${varName}:${info.defaultVal}]`);
+			} else {
+				hints.push(`<${varName}>`);
+			}
+		}
+		const argumentHint = hints.length > 0 ? hints.join(" ") : "";
+		return { converted, argumentHint, varCount: varMap.size };
+	}
+
+	ipcMain.handle(
+		ipcChannels.promptStoreSearch,
+		async (
+			_event,
+			query: string,
+			options?: {
+				limit?: number;
+				type?: string;
+				category?: string;
+				tag?: string;
+			},
+		) => {
+			try {
+				const params = new URLSearchParams({ q: query });
+				if (options?.limit) params.set("perPage", String(options.limit));
+				if (options?.type) params.set("type", options.type);
+				if (options?.category) params.set("category", options.category);
+				if (options?.tag) params.set("tag", options.tag);
+
+				const url = `${PROMPT_STORE_BASE}/prompts?${params.toString()}`;
+				const response = await fetch(url, {
+					signal: AbortSignal.timeout(10_000),
+				});
+				if (!response.ok) {
+					throw new Error(`prompts.chat API 返回 ${response.status}`);
+				}
+				const raw = (await response.json()) as PromptStoreSearchResponse;
+				const result: PromptStoreSearchResult = {
+					query,
+					count: raw.total,
+					prompts: raw.prompts.map(flattenPromptItem),
+				};
+				return result;
+			} catch (err) {
+				const message = err instanceof Error ? err.message : String(err);
+				void appLogger.warn("prompt-store", "Search failed", { query, error: message });
+				throw new Error(mainCopy("store.promptSearchFailed"));
+			}
+		},
+	);
+
+	ipcMain.handle(ipcChannels.promptStoreGet, async (_event, id: string) => {
+		try {
+			const url = `${PROMPT_STORE_BASE}/prompts/${encodeURIComponent(id)}`;
+			const response = await fetch(url, {
+				signal: AbortSignal.timeout(10_000),
+			});
+			if (!response.ok) {
+				throw new Error(`prompts.chat API 返回 ${response.status}`);
+			}
+			const raw = (await response.json()) as PromptStoreRawItem;
+			return flattenPromptItem(raw);
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			void appLogger.warn("prompt-store", "Get prompt failed", { id, error: message });
+			throw new Error(mainCopy("store.promptDetailFailed"));
+		}
+	});
+
+	ipcMain.handle(
+		ipcChannels.promptStoreImport,
+		async (
+			_event,
+			{
+				title,
+				description,
+				content,
+				projectId,
+			}: {
+				title: string;
+				description: string;
+				content: string;
+				projectId?: unknown;
+			},
+		) => {
+			const target = await projectInstallTarget(projectId);
+			try {
+				const name = title
+					.trim()
+					.toLowerCase()
+					.replace(/[^\p{L}\p{N}-]+/gu, "-")
+					.replace(/-+/g, "-")
+					.replace(/^-|-$/g, "");
+				if (!name) throw new Error(mainCopy("store.invalidItemTitle"));
+
+				const { converted, argumentHint, varCount } = convertStoreVarsToPiVars(content);
+
+				const tryCreate = async (tryName: string): Promise<PiPromptTemplateSummary> => {
+					try {
+						return target ? await promptManager.createInProject(target.root, { name: tryName, description }) : await promptManager.create({ name: tryName, description });
+					} catch {
+						const match = tryName.match(/-(\d+)$/);
+						const nextNum = match ? parseInt(match[1], 10) + 1 : 2;
+						const suffixName = tryName.replace(/-\d+$/, "") + "-" + nextNum;
+						return tryCreate(suffixName);
+					}
+				};
+
+				const hintLine = argumentHint ? `\nargument-hint: ${argumentHint}` : "";
+				const frontmatter = `---\ndescription: ${description.replace(/\n/g, " ")}\nsource: prompts.chat${hintLine}\n---\n\n`;
+				const summary = await tryCreate(name);
+				if (target) {
+					await promptManager.writeContentInProject(target.root, summary.path, frontmatter + converted);
+				} else {
+					await promptManager.writeContent(summary.path, frontmatter + converted);
+				}
+
+				void appLogger.info("prompt-store", "Imported prompt from store", {
+					title,
+					localName: summary.name,
+					scope: target ? "project" : "global",
+					variables: varCount,
+				});
+				return summary;
+			} catch (err) {
+				const message = err instanceof Error ? err.message : String(err);
+				void appLogger.warn("prompt-store", "Import failed", { title, error: message });
+				throw new Error(mainCopy("store.promptImportFailed"));
+			}
+		},
+	);
+
+	// ── Skill Store ─────────────────────────────
+	ipcMain.handle(ipcChannels.skillStoreSearch, async (_event, query: string) => {
+		try {
+			const params = new URLSearchParams({ q: query, perPage: "20" });
+			const url = `https://prompts.chat/api/prompts?${params.toString()}`;
+			const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+			if (!response.ok) throw new Error(`prompts.chat API 返回 ${response.status}`);
+			const raw = (await response.json()) as PromptStoreSearchResponse;
+			const result = {
+				query,
+				count: raw.total,
+				prompts: raw.prompts.map(flattenPromptItem),
+			};
+			return result;
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			void appLogger.warn("skill-store", "Search failed", { query, error: message });
+			throw new Error(mainCopy("store.skillSearchFailed"));
+		}
+	});
+
+	ipcMain.handle(ipcChannels.skillStoreImport, async (_event, item: PromptStoreItem, locationId: "pi-global" | "agents-global" = "pi-global", projectId?: unknown) => {
+		const target = await projectInstallTarget(projectId);
+		try {
+			const name = item.title
+				.trim()
+				.toLowerCase()
+				.replace(/[^\p{L}\p{N}-]+/gu, "-")
+				.replace(/-+/g, "-")
+				.replace(/^-|-$/g, "");
+			if (!name) throw new Error(mainCopy("store.invalidItemTitle"));
+
+			const summary = target
+				? await projectResourceManager.importSkillFromStore(target.id, {
+						name,
+						description: item.description || item.title,
+						content: `# ${item.title}\n\n${item.content}`,
+					})
+				: await skillManager.create({
+						name,
+						description: item.description || item.title,
+						locationId: locationId ?? "pi-global",
+					});
+
+			if (!target) {
+				const { writeFile } = await import("node:fs/promises");
+				const skillContent = `---\nname: ${name}\ndescription: ${(item.description || item.title).replace(/[\\r\\n]+/g, " ")}\nsource: prompts.chat\n---\n\n# ${item.title}\n\n${item.content}`;
+				await writeFile(summary.path, skillContent, "utf8");
+			}
+
+			void appLogger.info("skill-store", "Imported skill from store", {
+				title: item.title,
+				localName: name,
+				scope: target ? "project" : "global",
+			});
+			return summary;
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			void appLogger.warn("skill-store", "Import failed", { title: item.title, error: message });
+			throw new Error(mainCopy("store.skillImportFailed"));
+		}
+	});
+
+	// ── Skills.sh ─────────────────────────
+	ipcMain.handle(ipcChannels.skillHubSearch, async (_event, opts: { query: string; limit?: number }) => {
+		const { query, limit = 50 } = opts;
+		try {
+			const response = await fetch(`https://www.skills.sh/api/search?q=${encodeURIComponent(query)}&limit=${limit}`, { signal: AbortSignal.timeout(15_000) });
+			if (!response.ok) throw new Error(`API returned ${response.status}`);
+			const json = (await response.json()) as {
+				skills?: Array<{ id: string; skillId: string; name: string; installs: number; source: string }>;
+			};
+			const skills = json.skills ?? [];
+			const items = skills.map((item) => ({
+				slug: item.id,
+				name: item.name,
+				description: "",
+				description_zh: "",
+				iconUrl: undefined,
+				stars: 0,
+				downloads: item.installs,
+				installs: item.installs,
+				category: "",
+				version: "",
+				ownerName: item.source,
+				source: "skills.sh",
+			}));
+			items.sort((a, b) => b.installs - a.installs);
+			return { query, total: items.length, items };
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			void appLogger.warn("skill-hub", "Search failed", { query, error: message });
+			throw new Error(mainCopy("store.skillsShSearchFailed"));
+		}
+	});
+
+	ipcMain.handle(ipcChannels.skillHubDetail, async () => null);
+
+	ipcMain.handle(ipcChannels.skillHubInstall, async (_event, slug: unknown, projectId?: unknown) => {
+		const validSlug = typeof slug === "string" ? slug.trim() : "";
+		const lastSlash = validSlug.lastIndexOf("/");
+		const pkg = lastSlash > 0 ? validSlug.slice(0, lastSlash) : validSlug;
+		const skillName = lastSlash > 0 ? validSlug.slice(lastSlash + 1) : "";
+		// P0 security: validate each argument before passing it to execFile (shell is disabled).
+		const SAFE_SLUG_RE = /^[a-zA-Z0-9@/\-_.]+$/;
+		if (!validSlug || !SAFE_SLUG_RE.test(pkg) || (skillName && !SAFE_SLUG_RE.test(skillName))) {
+			return { success: false, slug: validSlug, installDir: "", error: mainCopy("store.skillsShInvalidSlug") };
+		}
+		const target = await projectInstallTarget(projectId);
+		let stagingRoot: string | undefined;
+		try {
+			const { execFile } = await import("node:child_process");
+			const { mkdtemp, mkdir, rm, writeFile } = await import("node:fs/promises");
+			const { tmpdir } = await import("node:os");
+			const { isAbsolute, join, resolve } = await import("node:path");
+			const { buildSkillHubInstallCommand } = await import("../skills/skillHubInstallCommand");
+			let cwd = target?.root;
+			if (!target) {
+				// The skills CLI derives Pi's global path from the Windows user profile. PiAgent
+				// deliberately stores its profile under its own agent data directory, so stage on the
+				// selected data drive and copy the validated skill through SkillManager instead.
+				const managedHome = process.env.PIAGENT_HOME;
+				const stagingParent = process.env.PIAGENT_MANAGED_DISTRIBUTION === "1" ? (managedHome && isAbsolute(managedHome) ? join(resolve(managedHome), "data", "tmp") : "") : tmpdir();
+				if (!stagingParent) throw new Error("PiAgent temporary directory is not configured.");
+				await mkdir(stagingParent, { recursive: true });
+				stagingRoot = await mkdtemp(join(stagingParent, "pideck-skillhub-"));
+				// --yes otherwise may infer global scope from an empty temporary directory.
+				await writeFile(join(stagingRoot, "package.json"), '{"name":"pideck-skillhub-staging","private":true}\n', { flag: "wx" });
+				cwd = stagingRoot;
+			}
+			// win32 经 cmd.exe /d /s /c 包装（Node 24 Windows 直 spawn .cmd 报 EINVAL），
+			// 全局安装先在隔离项目中复制，再交由 SkillManager 写入 Pi 的实际全局目录，
+			// 避免通用 skills CLI 忽略受管 PiAgent 的 F 盘 PI_CODING_AGENT_DIR。
+			const { command, args } = buildSkillHubInstallCommand({
+				pkg,
+				skillName,
+				global: false,
+				copy: !target,
+			});
+			await new Promise<void>((resolve, reject) => {
+				execFile(
+					command,
+					args,
+					{
+						cwd,
+						encoding: "utf8",
+						timeout: 120_000,
+						maxBuffer: 10 * 1024 * 1024,
+						shell: false,
+						windowsHide: true,
+					},
+					(error, _stdout, stderr) => {
+						if (error) {
+							const detail = typeof stderr === "string" && stderr.trim() ? `${error.message}: ${stderr.trim()}` : error.message;
+							reject(new Error(detail));
+							return;
+						}
+						resolve();
+					},
+				);
+			});
+			let installDir = "";
+			if (target) {
+				installDir = await projectResourceManager.ensureResourceDirectory(target.id, "project-pi");
+			} else {
+				if (!stagingRoot || !skillName) throw new Error("Skill search result is missing its skill name.");
+				const stagedSkill = join(stagingRoot, ".pi", "skills", skillName);
+				await skillManager.importSkillDirectory("pi-global", stagedSkill, skillName);
+				installDir = skillManager.getLocations().find((location) => location.id === "pi-global")?.path ?? "";
+			}
+			void appLogger.info("skill-hub", "Installed skill", {
+				slug: validSlug,
+				pkg,
+				skillName,
+				scope: target ? "project" : "global",
+			});
+			return { success: true, slug: validSlug, installDir };
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			void appLogger.warn("skill-hub", "Install failed", { slug: validSlug, error: message });
+			const brief = message.length > 300 ? `${message.slice(0, 300)}…` : message;
+			return { success: false, slug: validSlug, installDir: "", error: brief };
+		} finally {
+			if (stagingRoot) {
+				const { rm } = await import("node:fs/promises");
+				await rm(stagingRoot, { recursive: true, force: true }).catch(() => undefined);
+			}
+		}
+	});
+
+	// ── Xue Prompts ─────────────────────────────
+	ipcMain.handle(
+		ipcChannels.yaoPromptsList,
+		async (
+			_event,
+			opts?: {
+				category?: string;
+				search?: string;
+				page?: number;
+				pageSize?: number;
+			},
+		) => {
+			try {
+				const result = await xuePromptManager.list(opts);
+				return result;
+			} catch (err) {
+				const message = err instanceof Error ? err.message : String(err);
+				void appLogger.warn("yao-prompts", "List failed", { error: message });
+				throw new Error(mainCopy("store.yaoListFailed"));
+			}
+		},
+	);
+
+	ipcMain.handle(ipcChannels.yaoPromptsDetail, async (_event, slug: string, category: string) => {
+		try {
+			const result = await xuePromptManager.detail(slug, category);
+			if (!result) throw new Error(`未找到提示词: ${slug}`);
+			return result;
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			void appLogger.warn("yao-prompts", "Detail failed", { slug, category, error: message });
+			throw new Error(mainCopy("store.yaoDetailFailed"));
+		}
+	});
+
+	ipcMain.handle(ipcChannels.yaoPromptsImport, async (_event, slug: string, category: string, projectId?: unknown) => {
+		const target = await projectInstallTarget(projectId);
+		try {
+			const result = await xuePromptManager.importToPi(slug, category, target?.root);
+			void appLogger.info("yao-prompts", "Imported to pi templates", {
+				slug,
+				localName: result.name,
+				scope: target ? "project" : "global",
+			});
+			return result;
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			void appLogger.warn("yao-prompts", "Import failed", { slug, category, error: message });
+			throw new Error(mainCopy("store.yaoImportFailed"));
+		}
+	});
+
+	// ── Extensions ──────────────────────────────
+	ipcMain.handle(ipcChannels.extensionsList, (_event, forceRefresh?: boolean, refreshRemote?: boolean) => extensionManager.list(forceRefresh === true, refreshRemote === true));
+	ipcMain.handle(ipcChannels.extensionsRemoveBuiltIn, async (_event, source: string) => {
+		try {
+			await extensionManager.removeBuiltIn(source);
+			void appLogger.info("extension", "Built-in extension removed", { source });
+		} catch (error) {
+			void appLogger.error("extension", "Built-in extension remove failed", {
+				source,
+				error: error instanceof Error ? error.message : String(error),
+			});
+			throw error;
+		}
+	});
+	ipcMain.handle(ipcChannels.extensionsRestoreBuiltIn, async (_event, source: string) => {
+		await extensionManager.restoreBuiltIn(source);
+		void appLogger.info("extension", "Built-in extension restored", { source });
+	});
+	ipcMain.handle(ipcChannels.extensionsUninstall, async (_event, source: string, scope?: "user" | "project" | "unknown") => {
+		try {
+			const result = await extensionManager.uninstall(source, scope);
+			void appLogger.info("extension", "Extension uninstalled", { source, scope });
+			return result;
+		} catch (error) {
+			void appLogger.error("extension", "Extension uninstall failed", {
+				source,
+				scope,
+				error: error instanceof Error ? error.message : String(error),
+			});
+			throw error;
+		}
+	});
+	ipcMain.handle(ipcChannels.extensionsInstall, async (_event, source: string, projectId?: unknown) => {
+		const validSource = requireText(source, "package source", 2048);
+		const target = await projectInstallTarget(projectId);
+		const result = await extensionManager.install(validSource, target ? { projectRoot: target.root } : undefined);
+		void appLogger.info("extension", "Extension installed", {
+			source,
+			scope: target ? "project" : "global",
+			projectId: target?.id,
+		});
+		return result;
+	});
+	ipcMain.handle(ipcChannels.extensionsToggle, async (_event, source: string, enabled: boolean, scope?: "user" | "project" | "unknown") => {
+		// 内置扩展走 removedBuiltInExtensions + RPC -e，不再写用户扩展目录 / pi disabledExtensions。
+		if (isBuiltInExtensionName(source)) {
+			if (enabled) await extensionManager.restoreBuiltIn(source);
+			else await extensionManager.disableBuiltIn(source);
+		} else {
+			// 非内置扩展禁用记录存 PiDeck settings（scope+source），启动 RPC 时走白名单模式生效。
+			await extensionManager.setEnabled(source, enabled, scope);
+		}
+		void appLogger.info("extension", "Extension toggled", { source, enabled, scope });
+	});
+	ipcMain.handle(ipcChannels.extensionsSetWhitelistDisabled, async (_event, enabled: boolean) => {
+		// 白名单总开关：开启后 PiProcess 不再注入 --no-extensions/-e，pi 默认加载全部扩展，
+		// 禁用列表暂不生效（防御个别扩展的 -e 注入/白名单枚举导致 RPC 启动失败）。
+		await extensionManager.setWhitelistDisabled(Boolean(enabled));
+		void appLogger.info("extension", "Extension whitelist master switch toggled", { whitelistDisabled: !!enabled });
+	});
+	ipcMain.handle(ipcChannels.extensionsUpdate, async () => {
+		const result = await extensionManager.updateExtensions();
+		void appLogger.info("extension", "Extensions update command completed", { updated: result.updated, bytes: result.output.length });
+		return result;
+	});
+	ipcMain.handle(ipcChannels.extensionsUpdateOne, async (_event, source: string, checked?: boolean) => {
+		const validatedSource = requireText(source, "package source", 2048);
+		if (validatedSource.startsWith("-") || /[\r\n\0]/.test(validatedSource)) throw new Error("Invalid package source");
+		const result = checked === true ? await extensionManager.updateCheckedExtension(validatedSource) : await extensionManager.updateExtension(validatedSource);
+		void appLogger.info("extension", "Extension update-one command completed", { source, updated: result.updated, bytes: result.output.length });
+		return result;
+	});
+	// 扩展商店：pi.dev 目录页无公开 JSON API，主进程抓 SSR HTML 解析 + 缓存后返回。
+	// 渲染层只消费结构化结果，不感知 HTML 解析细节；失败时保留旧缓存或报用户可读错误。
+	ipcMain.handle(ipcChannels.extensionsCatalog, async (_event, query: import("../../shared/types").PiPackageCatalogQuery) => {
+		try {
+			if (query !== undefined && query !== null && (typeof query !== "object" || Array.isArray(query))) throw new Error("Invalid catalog query");
+			return await getPiPackageCatalog({ page: query?.page, query: query?.query, type: query?.type, sort: query?.sort, refresh: query?.refresh });
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			void appLogger.warn("extension-store", "Catalog fetch failed", {
+				query: { page: query?.page, query: query?.query, type: query?.type, sort: query?.sort },
+				error: message,
+			});
+			throw new Error(mainCopy("store.packageCatalogFailed"));
+		}
+	});
+	ipcMain.handle(ipcChannels.extensionsTranslateDescription, async (_event, name: unknown, description: unknown) => {
+		const validName = requireText(name, "package name", 256);
+		const validDescription = requireText(description, "package description", 3000);
+		if (!translatePackageDescription) throw new Error("Pi package translation is unavailable");
+		try {
+			const translated = await translatePackageDescription(validName, validDescription);
+			if (typeof translated !== "string" || !translated.trim() || translated.length > 1500) throw new Error("Invalid translation result");
+			return translated.trim();
+		} catch {
+			// Provider error output can contain request details; keep it out of renderer and logs.
+			throw new Error("Pi translation failed. Check the configured model and try again.");
+		}
+	});
+}

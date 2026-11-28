@@ -1,0 +1,333 @@
+@font-face {
+  font-family: "Geist Workspace";
+  src: url("../assets/fonts/Geist-Variable.woff2") format("woff2");
+  font-display: swap;
+  font-weight: 100 900;
+}
+
+:root {
+  --workspace-chrome: color-mix(in srgb, var(--color-bg-sidebar) 72%, var(--color-bg-panel));
+  --workspace-hairline: color-mix(in srgb, var(--color-border-default) 82%, transparent);
+  --workspace-selection: color-mix(in srgb, var(--color-accent) 14%, var(--color-bg-sidebar));
+  --workspace-lift: 0 12px 32px color-mix(in srgb, #0e1528 11%, transparent);
+}
+
+:root[data-theme="dark"] {
+  --workspace-lift: 0 12px 32px #070b1566;
+}
+
+:root:is([data-font-base="serif"], [data-font-base="custom"]) {
+  --font-family-brand: var(--font-family-base);
+}
+
+.wechat-shell .brand-wordmark,
+.wechat-shell .session-tabs-bar,
+.workspace-welcome h1,
+.settings-modal [data-slot="dialog-title"],
+.drawer-activity-rail {
+  font-family: var(--font-family-brand);
+}
+
+.wechat-shell .brand-wordmark {
+  font-weight: 650;
+}
+
+.wechat-shell .brand-lockup {
+  gap: 0.55rem;
+}
+
+:root:not([data-bg-image="on"]) .wechat-shell :is(.session-tabs-bar, .drawer-header, .drawer-activity-rail, .chat-header) {
+  background: var(--workspace-chrome);
+  border-color: var(--workspace-hairline);
+}
+
+.collapsed-navigation-rail {
+  background: var(--color-bg-sidebar);
+  border-color: var(--workspace-hairline);
+}
+
+.workspace-sidebar-actions .workspace-new-session {
+  background: var(--color-accent);
+  color: var(--color-text-inverse);
+  border-radius: 8px;
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+
+.workspace-sidebar-actions .workspace-new-session:hover {
+  background: var(--color-accent-strong);
+}
+
+.workspace-sidebar-actions .workspace-new-session:active {
+  transform: translateY(1px);
+}
+
+.workspace-new-session kbd {
+  color: inherit;
+}
+
+.workspace-sidebar-tabs {
+  border: 1px solid var(--workspace-hairline);
+  border-radius: 9px;
+  padding: 2px;
+  background: color-mix(in srgb, var(--color-bg-panel) 52%, var(--color-bg-sidebar));
+}
+
+.workspace-sidebar-tabs [role="tab"] {
+  min-height: 27px;
+  border-radius: 6px;
+}
+
+.workspace-sidebar-tabs [role="tab"][data-state="active"] {
+  background: var(--workspace-selection);
+  color: var(--color-accent);
+}
+
+.workspace-sidebar-tabs [role="tab"]::after {
+  display: none;
+}
+
+.session-tabs-bar .session-tab[aria-selected="true"] {
+  background: var(--color-bg-panel);
+  border-color: var(--workspace-hairline);
+  color: var(--color-text-primary);
+  box-shadow: 0 1px 2px #121d3612;
+  border-radius: 8px;
+}
+
+.chat-list-pane .conversation:is(.active, [data-active="true"]),
+.chat-list-pane .project-row:is(.active, [data-active="true"]) {
+  background: var(--workspace-selection);
+}
+
+.workspace-sidebar-dock {
+  background: var(--color-bg-panel);
+  border-color: var(--workspace-hairline);
+  border-radius: 10px;
+}
+
+.session-start-surface {
+  container: workspace-start / inline-size;
+}
+
+.workspace-welcome {
+  display: grid;
+  flex: 1 0 auto;
+  width: 100%;
+  align-items: center;
+  padding: clamp(30px, 8vh, 90px) clamp(24px, 7%, 104px) 32px;
+}
+
+.workspace-welcome-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(20px, 3.8vw, 64px);
+  max-width: 935px;
+  width: 100%;
+  margin-inline: auto;
+  animation: workspace-intro 260ms ease-out both;
+}
+
+.workspace-welcome-copy {
+  min-width: 0;
+  display: grid;
+  justify-items: start;
+  align-content: center;
+  gap: 17px;
+}
+
+.workspace-welcome h1 {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: clamp(27px, 4cqi, 46px);
+  line-height: 1.18;
+  font-weight: 620;
+  text-wrap: balance;
+}
+
+.workspace-welcome [role="combobox"] {
+  border: 1px solid var(--workspace-hairline);
+  border-radius: 8px;
+  background: var(--color-bg-input);
+  max-width: 100%;
+}
+
+.workspace-illustration {
+  display: block;
+  inline-size: 100%;
+  max-inline-size: 340px;
+  block-size: auto;
+  justify-self: end;
+}
+
+.workspace-illustration-grid {
+  stroke: var(--color-border-default);
+  stroke-width: 0.75;
+  opacity: 0.62;
+}
+
+.workspace-illustration-route,
+.workspace-illustration-symbol {
+  stroke: var(--color-accent);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.workspace-illustration-route {
+  opacity: 0.58;
+}
+
+.workspace-illustration-node {
+  fill: var(--color-bg-input);
+  stroke: var(--color-border-strong);
+}
+
+.workspace-illustration-node-main {
+  fill: var(--color-bg-panel);
+  stroke: var(--color-accent);
+}
+
+.workspace-illustration-chip {
+  fill: color-mix(in srgb, var(--color-accent) 16%, var(--color-bg-panel));
+}
+
+.workspace-illustration-line {
+  stroke: var(--color-border-strong);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.workspace-illustration-joint {
+  fill: var(--color-accent);
+  stroke: var(--color-bg-panel);
+  stroke-width: 1.5;
+}
+
+:root:not([data-bg-image="on"]) .wechat-shell .composer-box {
+  background: var(--color-bg-input);
+  border-color: var(--color-border-default);
+  border-radius: 14px;
+  box-shadow: 0 2px 7px #0e15281a;
+}
+
+.wechat-shell .composer-box:focus-within {
+  border-color: color-mix(in srgb, var(--color-accent) 54%, var(--color-border-default));
+}
+
+.wechat-shell .composer-box [data-testid="moa-composer-control"] {
+  border-color: var(--workspace-hairline);
+  background: color-mix(in srgb, var(--color-accent) 5%, var(--color-bg-input));
+  border-radius: 13px 13px 0 0;
+  color: var(--color-text-secondary);
+}
+
+.wechat-shell .composer-send-primary {
+  border-radius: 8px;
+}
+
+:is(.settings-modal, .config-modal)[data-slot="dialog-content"] {
+  border-color: var(--workspace-hairline);
+  border-radius: 14px;
+  box-shadow: 0 22px 55px #0f172a2e, var(--workspace-lift);
+}
+
+:root:not([data-bg-image="on"]) :is(.settings-modal, .config-modal)[data-slot="dialog-content"] {
+  background: var(--color-bg-popover);
+}
+
+:is(.settings-modal, .config-modal) > [data-slot="dialog-header"] {
+  border-bottom: 1px solid var(--workspace-hairline);
+}
+
+:root:not([data-bg-image="on"]) :is(.settings-modal, .config-modal) > [data-slot="dialog-header"] {
+  background: var(--workspace-chrome);
+}
+
+:root:not([data-bg-image="on"]) :is(.settings-modal .settings-tabs, .config-modal .config-sidebar) {
+  background: color-mix(in srgb, var(--color-bg-sidebar) 78%, var(--color-bg-popover));
+}
+
+:is(.settings-tabs, .config-sidebar) [role="tab"][data-state="active"] {
+  background: var(--workspace-selection);
+  color: var(--color-accent);
+}
+
+.drawer-activity-rail [aria-selected="true"] {
+  color: var(--color-accent);
+  background: var(--workspace-selection);
+}
+
+.drawer-activity-rail-button[aria-selected="true"] > span[aria-hidden="true"] {
+  background: var(--color-accent);
+}
+
+.workspace-search-dialog {
+  background: var(--color-bg-popover);
+  border: 1px solid var(--workspace-hairline);
+  box-shadow: 0 18px 45px #0f172a2c;
+}
+
+.workspace-search-dialog [role="option"][aria-selected="true"] > span:first-child {
+  background: var(--workspace-selection);
+}
+
+.workspace-resource-header {
+  font-family: var(--font-family-brand);
+  background: var(--workspace-chrome);
+  border-color: var(--workspace-hairline);
+}
+
+.wechat-shell .terminal-dock-header {
+  font-family: var(--font-family-brand);
+  border-color: var(--workspace-hairline);
+}
+
+.moa-role-card {
+  border-radius: 10px;
+}
+
+.moa-phase-flow [aria-current="step"] {
+  border-color: color-mix(in srgb, var(--color-accent) 25%, var(--color-border-default));
+  background: var(--color-accent-soft);
+}
+
+@container workspace-start (max-width: 560px) {
+  .workspace-welcome-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workspace-illustration {
+    display: none;
+  }
+}
+
+@media (max-width: 52rem) {
+  .workspace-welcome-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workspace-illustration {
+    display: none;
+  }
+}
+
+@media (max-height: 31rem) {
+  .workspace-welcome {
+    padding-block: 18px;
+  }
+
+  .workspace-illustration {
+    max-inline-size: 210px;
+  }
+}
+
+@keyframes workspace-intro {
+  from { opacity: 0; transform: translateY(6px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-welcome-layout {
+    animation: none;
+  }
+}

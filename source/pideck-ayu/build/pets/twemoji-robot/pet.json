@@ -1,0 +1,10 @@
+{
+  "id": "twemoji-robot",
+  "displayName": "机器人",
+  "description": "友好的小机器人，跟随 Pi 的工作状态变化。",
+  "spritesheetPath": "spritesheet.webp",
+  "columns": 8,
+  "rows": 9,
+  "cellWidth": 192,
+  "cellHeight": 208
+}

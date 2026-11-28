@@ -1,0 +1,1120 @@
+import { useState, useRef, useEffect, useMemo, type ReactNode } from "react";
+import {
+	Boxes,
+	Check,
+	CircleAlert,
+	CircleDot,
+	CircleStop,
+	Clock,
+	Code2,
+	Copy,
+	Download,
+	FileDown,
+	FileText,
+	Filter,
+	Fingerprint,
+	Folder,
+	FolderSearch,
+	GitBranch,
+	Link2,
+	List,
+	LoaderCircle,
+	MessageCircle,
+	Pencil,
+	Pin,
+	PinOff,
+	Play,
+	Plus,
+	Power,
+	Radio,
+	RefreshCw,
+	RotateCw,
+	ScrollText,
+	Settings2,
+	SquarePen,
+	Trash2,
+	UserPlus,
+	XCircle,
+} from "lucide-react";
+import { t } from "../../i18n";
+import { workspaceIcons } from "../app/workspaceIcons";
+import { sidebarSectionCopy } from "./sidebarSectionCopy";
+import { SessionContextExtras } from "./SessionContextExtras";
+import { SectionMoveMenu, type SectionMoveMenuProps } from "./SectionMoveMenu";
+import { canRunSessionAction, type SessionRunAction, type SessionRunCapabilities } from "../../utils/sessionCommands";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "../ui-shadcn/alert-dialog";
+import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "../ui-shadcn/dialog";
+import { X } from "lucide-react";
+import { cn } from "../../lib/utils";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "../ui-shadcn/dropdown-menu";
+import { Button } from "../ui-shadcn/button";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui-shadcn/table";
+import type { SessionSummary, Project, AgentTab, ArchivedDshSession, ArchivedPiSession } from "../../../../shared/types";
+import { worktreeSlugify } from "../../../../shared/worktreeSlug";
+import { SessionSourceBadge, SessionBackendMark, DshSourceBadge, ImageGenSourceBadge } from "../session/SessionSourceBadge";
+import { Checkbox } from "../ui-shadcn/checkbox";
+import { Input } from "../ui-shadcn/input";
+import { Label } from "../../components/ui-shadcn/label";
+import { SESSION_FILTER_PILLS, filterSessionsByPills, pillsPresentIn, type SessionFilterPill } from "../../sessionFilterPills";
+import { archivedDshWorkspaceLabel, archivedPiWorkspaceLabel, filterArchivedDshByFamily, filterArchivedPiByFamily, managerArchivedDshLabel, managerArchivedRowKey, mergeManagerArchived, sessionManagerRowKey, sessionWorkspaceLabel, worktreeFamilyProjects, type ManagerArchivedRow } from "../../sessionManagerModel";
+
+/**
+ * 工作区标签（会话管理弹窗内复用）：worktree 家族聚合后，非主工作区会话
+ * 用它标注所属工作区目录名，让用户在列表里一眼区分。
+ */
+function WorkspaceTag(props: { label: string }) {
+	return (
+		<span className="inline-flex shrink-0 items-center gap-0.5 rounded-[4px] border border-border-subtle bg-bg-muted px-1 py-px text-micro text-muted-foreground" title={t("sessionManager.workspaceTag", { name: props.label })}>
+			<GitBranch size={10} strokeWidth={2} aria-hidden="true" />
+			<span className="max-w-24 truncate">{props.label}</span>
+		</span>
+	);
+}
+
+export function SessionManagerModal(props: {
+	sessions: SessionSummary[];
+	/** 弹窗项目上下文（worktree 家族聚合 + 归档按家族过滤 + 行工作区标签所需）。 */
+	projects: readonly Project[];
+	/** 触发打开弹窗的项目 id（家族根或 worktree 子项目均可）。 */
+	projectId: string;
+	onClose: () => void;
+	onRename: (session: SessionSummary) => void;
+	onExport: (session: SessionSummary) => void;
+	onDelete: (sessions: SessionSummary[]) => void;
+	/** 归档会话（可恢复）；运行中的会话由主进程拒绝并抛错 */
+	onArchive: (sessions: SessionSummary[]) => void;
+	/** 恢复归档会话 */
+	onUnarchive: (session: SessionSummary) => Promise<void>;
+	/** 列出已归档会话（含归档前原始路径，供按家族归属过滤） */
+	listArchived: () => Promise<ArchivedPiSession[]>;
+	/** 永久删除已归档会话（pi 文件归档：移入回收站并移出索引） */
+	deleteArchived: (archivedPath: string) => Promise<void>;
+	/** 列出 DSH 归档会话（归档视图用；host 目录已移入 .pideck-archive，含标题） */
+	listArchivedDsh: () => Promise<ArchivedDshSession[]>;
+	/** 恢复 DSH 归档会话（主进程移回 sessions 树并重建 catalog 记录） */
+	onUnarchiveDsh: (dshSessionId: string) => Promise<void>;
+	/** 永久删除已归档 DSH 会话（host 目录移入回收站） */
+	deleteArchivedDsh: (dshSessionId: string) => Promise<void>;
+}) {
+	// 弹窗项目上下文 = 整个 worktree 家族（根 + 全部子工作区），与侧栏工作区树语义一致。
+	const family = useMemo(() => worktreeFamilyProjects(props.projects, props.projectId), [props.projects, props.projectId]);
+	// 过滤 pill 集合：来源（pi/codex/claude/opencode）+ DSH 后端。
+	// DSH 会话 source 恒为 "pi"，归属判定必须按 backend 优先（见 sessionFilterPills）。
+	const [activePills, setActivePills] = useState<Set<SessionFilterPill>>(new Set(SESSION_FILTER_PILLS));
+	const [selected, setSelected] = useState<Set<string>>(new Set());
+	const [selectAll, setSelectAll] = useState(false);
+	// 已归档视图：true 时展示归档会话并提供恢复；数据打开弹窗时按需拉取。
+	const [showArchived, setShowArchived] = useState(false);
+	const [archivedRows, setArchivedRows] = useState<ManagerArchivedRow[] | null>(null);
+	// 已归档视图选中集合（行身份 = managerArchivedRowKey，与主列表 selected 独立）。
+	const [archivedSelected, setArchivedSelected] = useState<Set<string>>(new Set());
+	const [archivedSelectAll, setArchivedSelectAll] = useState(false);
+	// 已归档行待删除确认：单行/批量均收敛到这里（数组）；确认后调主进程删除并刷新归档列表。
+	const [pendingDeleteArchived, setPendingDeleteArchived] = useState<ManagerArchivedRow[] | null>(null);
+
+	// 按 pill 过滤（一个会话只归属一个 pill，DSH 不与 Pi 重复计数）
+	const filteredSessions = useMemo(() => filterSessionsByPills(props.sessions, activePills), [props.sessions, activePills]);
+
+	const togglePill = (pill: SessionFilterPill) => {
+		setActivePills((prev) => {
+			const next = new Set(prev);
+			if (next.has(pill)) {
+				next.delete(pill);
+			} else {
+				next.add(pill);
+			}
+			return next;
+		});
+		setSelected(new Set());
+		setSelectAll(false);
+	};
+
+	// 全选/取消全选（只在当前过滤后的范围内；行身份用稳定记录 id，DSH 无 filePath 不冲突）
+	const handleToggleAll = () => {
+		if (selectAll) {
+			setSelected(new Set());
+		} else {
+			setSelected(new Set(filteredSessions.map((s) => s.id)));
+		}
+		setSelectAll(!selectAll);
+	};
+
+	const handleToggle = (sessionId: string) => {
+		setSelected((prev) => {
+			const next = new Set(prev);
+			if (next.has(sessionId)) {
+				next.delete(sessionId);
+			} else {
+				next.add(sessionId);
+			}
+			setSelectAll(next.size === filteredSessions.length);
+			return next;
+		});
+	};
+
+	const handleDeleteSelected = () => {
+		const toDelete = props.sessions.filter((s) => selected.has(s.id));
+		if (toDelete.length === 0) return;
+		props.onDelete(toDelete);
+	};
+
+	// 归档视图数据：pi（文件归档）+ DSH（host 目录归档）按家族归属过滤后合并，恢复后重新拉取。
+	// 弹窗按项目上下文（整个 worktree 家族）展示归档，不再全量跨项目。
+	const loadArchivedRows = () => {
+		void Promise.all([props.listArchived(), props.listArchivedDsh()])
+			.then(([piSessions, dshItems]) => {
+				setArchivedRows(mergeManagerArchived(filterArchivedPiByFamily(piSessions, family), filterArchivedDshByFamily(dshItems, family)));
+				// 数据刷新后清空选中，避免删除/恢复后残留全选或计数。
+				setArchivedSelected(new Set());
+				setArchivedSelectAll(false);
+			})
+			.catch(() => setArchivedRows([]));
+	};
+
+	// 归档视图全选/取消全选（行身份 = managerArchivedRowKey；数据刷新后置空）。
+	const handleToggleAllArchived = () => {
+		if (archivedSelectAll) {
+			setArchivedSelected(new Set());
+		} else {
+			setArchivedSelected(new Set((archivedRows ?? []).map(managerArchivedRowKey)));
+		}
+		setArchivedSelectAll(!archivedSelectAll);
+	};
+
+	const handleToggleArchived = (key: string) => {
+		setArchivedSelected((prev) => {
+			const next = new Set(prev);
+			if (next.has(key)) next.delete(key);
+			else next.add(key);
+			setArchivedSelectAll(next.size === (archivedRows?.length ?? 0));
+			return next;
+		});
+	};
+
+	// 批量删除已归档行：把选中的行收敛到确认弹窗（单行删除也走这里，数组长度 1）。
+	const handleDeleteArchivedSelected = () => {
+		const rows = (archivedRows ?? []).filter((row) => archivedSelected.has(managerArchivedRowKey(row)));
+		if (rows.length === 0) return;
+		setPendingDeleteArchived(rows);
+	};
+
+	return (
+		<Dialog open onOpenChange={(next) => !next && props.onClose()}>
+			<DialogContent showCloseButton={false} size="xl" className={cn("flex flex-col gap-0 overflow-hidden p-0")}>
+				<DialogHeader className="flex-row items-center justify-between px-4 py-3">
+					<DialogTitle>{t("menu.manageSessions")}</DialogTitle>
+					<div className="flex items-center gap-2">
+						<small className="text-muted-foreground">
+							{filteredSessions.length} / {props.sessions.length} sessions
+						</small>
+						<DialogClose asChild>
+							<Button variant="ghost" size="icon" aria-label={t("common.close")} title={t("common.close")}>
+								<X size={18} strokeWidth={2.2} aria-hidden="true" />
+							</Button>
+						</DialogClose>
+					</div>
+				</DialogHeader>
+				<div className="flex min-h-0 flex-1 flex-col overflow-hidden border-none bg-transparent shadow-none">
+					<div className="flex shrink-0 items-center justify-between border-b border-border-subtle bg-bg-muted px-5 py-2.5">
+						<div className="flex items-center gap-3.5">
+							{!showArchived && (
+								<>
+									<Label className="flex cursor-pointer items-center gap-2 text-control text-text-secondary select-none">
+										<Checkbox checked={selectAll} onCheckedChange={handleToggleAll} className="m-0 size-[15px] cursor-pointer accent-[var(--color-accent)]" />
+										{t("common.selectAll")}
+									</Label>
+									<div className="flex items-center gap-1">
+										{/* 只渲染当前会话实际存在的类别（Chat 区通常只有 pi/生图，不摆空导入 pill） */}
+										{pillsPresentIn(props.sessions).map((pill) => (
+											<Button
+												key={pill}
+												variant="outline"
+												size="sm"
+												className={`h-auto rounded-full border border-border-subtle bg-transparent px-3 py-1 text-caption font-medium text-text-tertiary transition-all duration-150 hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]${activePills.has(pill) ? " border-[var(--color-accent)] bg-bg-active font-semibold text-[var(--color-accent)]" : ""}`}
+												onClick={() => togglePill(pill)}
+											>
+												{t(pill === "dsh" ? "sessionBackend.dsh" : pill === "imagegen" ? "sessionBackend.imagegen" : `sessionSource.${pill}`)}
+											</Button>
+										))}
+									</div>
+								</>
+							)}
+							{showArchived && (
+								<Label className="flex cursor-pointer items-center gap-2 text-control text-text-secondary select-none">
+									<Checkbox checked={archivedSelectAll} onCheckedChange={handleToggleAllArchived} className="m-0 size-[15px] cursor-pointer accent-[var(--color-accent)]" />
+									{t("common.selectAll")}
+								</Label>
+							)}
+						</div>
+						<div className="flex items-center gap-2">
+							{!showArchived && selected.size > 0 && (
+								<Button
+									variant="outline"
+									size="sm"
+									className="h-auto gap-1 border border-border-subtle px-3 py-1 text-caption font-medium text-text-tertiary transition-all duration-150 hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
+									onClick={() => {
+										// 批量归档选中行（与删除同粒度）；运行中会话由主进程拒绝并提示
+										const toArchive = props.sessions.filter((s) => selected.has(s.id));
+										if (toArchive.length > 0) props.onArchive(toArchive);
+									}}
+								>
+									{t("sessionManager.archiveSelected", { count: selected.size })}
+								</Button>
+							)}
+							{!showArchived && selected.size > 0 && (
+								<Button
+									variant="outline"
+									size="sm"
+									className="h-auto gap-1 border border-[color-mix(in_srgb,var(--color-danger)_28%,transparent)] px-3 py-1 text-caption font-medium text-[var(--color-danger)] shadow-none transition-all duration-150 hover:border-[var(--color-danger)] hover:bg-[var(--color-danger-soft)]"
+									onClick={handleDeleteSelected}
+								>
+									{t("common.deleteSelected", { count: selected.size })}
+								</Button>
+							)}
+							{showArchived && archivedSelected.size > 0 && (
+								<Button
+									variant="outline"
+									size="sm"
+									className="h-auto gap-1 border border-[color-mix(in_srgb,var(--color-danger)_28%,transparent)] px-3 py-1 text-caption font-medium text-[var(--color-danger)] shadow-none transition-all duration-150 hover:border-[var(--color-danger)] hover:bg-[var(--color-danger-soft)]"
+									onClick={handleDeleteArchivedSelected}
+								>
+									{t("common.deleteSelected", { count: archivedSelected.size })}
+								</Button>
+							)}
+							<Button
+								variant="outline"
+								size="sm"
+								className={`h-auto gap-1 rounded-full border border-border-subtle bg-transparent px-3 py-1 text-caption font-medium transition-all duration-150 hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]${showArchived ? " border-[var(--color-accent)] bg-bg-active font-semibold text-[var(--color-accent)]" : " text-text-tertiary"}`}
+								onClick={() => {
+									if (showArchived) {
+										setShowArchived(false);
+										// 离开归档视图清空选中，避免下次进来残留高亮/批量计数。
+										setArchivedSelected(new Set());
+										setArchivedSelectAll(false);
+									} else {
+										// 打开归档视图时懒加载归档列表（pi 文件归档 + DSH host 目录归档）
+										if (archivedRows === null) loadArchivedRows();
+										setShowArchived(true);
+									}
+								}}
+							>
+								<workspaceIcons.Archive size={13} aria-hidden="true" />
+								{t("sessionManager.archived")}
+							</Button>
+						</div>
+					</div>
+
+					<div className="flex-1 overflow-y-auto bg-bg-muted [scrollbar-gutter:stable]">
+						{showArchived ? (
+							<Table>
+								<TableHeader>
+									<TableRow className="bg-bg-muted hover:bg-bg-muted">
+										<TableHead className="w-10" />
+										<TableHead className="w-full">{t("sessionManager.session")}</TableHead>
+										<TableHead className="w-40 text-right">{t("sessionManager.actions")}</TableHead>
+									</TableRow>
+								</TableHeader>
+								<TableBody>
+									{archivedRows === null ? (
+										<TableRow>
+											<TableCell colSpan={3} className="py-6 text-center text-caption text-muted-foreground">
+												…
+											</TableCell>
+										</TableRow>
+									) : archivedRows.length === 0 ? (
+										<TableRow>
+											<TableCell colSpan={3} className="py-6 text-center text-caption text-muted-foreground">
+												{t("sessionManager.archivedEmpty")}
+											</TableCell>
+										</TableRow>
+									) : (
+										archivedRows.map((row) => {
+											// 归档行工作区标签：worktree 子项目会话打「目录名」标（与主列表同策略），主工作区不打。
+											const workspaceLabel = row.kind === "pi" ? archivedPiWorkspaceLabel(row.item, family) : archivedDshWorkspaceLabel(row.item, family);
+											const rowKey = managerArchivedRowKey(row);
+											const isChecked = archivedSelected.has(rowKey);
+											return (
+												<TableRow key={rowKey} className="group bg-bg-panel" data-state={isChecked ? "selected" : undefined}>
+													<TableCell className="w-10">
+														<Label className="flex shrink-0 cursor-pointer items-center">
+															<Checkbox checked={isChecked} onCheckedChange={() => handleToggleArchived(rowKey)} className="m-0 size-[15px] cursor-pointer accent-[var(--color-accent)]" />
+														</Label>
+													</TableCell>
+													<TableCell className="w-full max-w-0">
+														{row.kind === "pi" ? (
+															<div className="flex min-w-0 items-center gap-2">
+																<span className="truncate text-control text-text-primary">{row.item.summary.name || row.item.summary.preview?.slice(0, 60) || t("common.untitled")}</span>
+																{workspaceLabel && <WorkspaceTag label={workspaceLabel} />}
+																{row.item.summary.source && row.item.summary.source !== "pi" && <SessionSourceBadge source={row.item.summary.source} />}
+															</div>
+														) : (
+															// DSH 归档行：manifest/日志折叠标题 > cwd 末段 > host id（managerArchivedDshLabel 纯策略）。
+															// 不展示 cwd 路径（同家族下路径信息无益；cwd 末段兜底已含区分能力）。
+															<div className="flex min-w-0 items-center gap-2">
+																<span className="truncate text-control text-text-primary">
+																	<span className="font-medium">{managerArchivedDshLabel(row)}</span>
+																</span>
+																{workspaceLabel && <WorkspaceTag label={workspaceLabel} />}
+																<SessionBackendMark backend="dsh" />
+															</div>
+														)}
+													</TableCell>
+													<TableCell className="w-40 text-right">
+														<div className="flex items-center justify-end gap-0.5">
+															<Button
+																variant="ghost"
+																size="sm"
+																className="h-auto gap-[3px] rounded-[4px] px-2 text-caption text-text-tertiary transition-all duration-150 hover:bg-bg-hover hover:text-[var(--color-accent)]"
+																onClick={() => {
+																	// 恢复后重新拉取归档列表（主列表由 catalog refresh 自动更新）
+																	const restored = row.kind === "pi" ? props.onUnarchive(row.item.summary) : props.onUnarchiveDsh(row.item.dshSessionId);
+																	void restored.then(loadArchivedRows);
+																}}
+																title={t("sessionManager.restore")}
+															>
+																{t("sessionManager.restore")}
+															</Button>
+															<Button variant="ghost" size="sm" className="h-auto gap-[3px] rounded-[4px] px-2 text-caption text-text-tertiary transition-all duration-150 hover:bg-[var(--color-danger-soft)] hover:text-[var(--color-danger)]" onClick={() => setPendingDeleteArchived([row])} title={t("common.delete")}>
+																<Trash2 size={12} aria-hidden="true" />
+																{t("common.delete")}
+															</Button>
+														</div>
+													</TableCell>
+												</TableRow>
+											);
+										})
+									)}
+								</TableBody>
+							</Table>
+						) : (
+							<Table>
+								<TableHeader>
+									<TableRow className="bg-bg-muted hover:bg-bg-muted">
+										<TableHead className="w-10" />
+										<TableHead className="w-full">{t("sessionManager.session")}</TableHead>
+										<TableHead className="w-40 text-right">{t("sessionManager.actions")}</TableHead>
+									</TableRow>
+								</TableHeader>
+								<TableBody>
+									{filteredSessions.map((session) => {
+										const isChecked = selected.has(session.id);
+										return (
+											<TableRow key={sessionManagerRowKey(session)} className="group bg-bg-panel" data-state={isChecked ? "selected" : undefined}>
+												<TableCell className="w-10">
+													<Label className="flex shrink-0 cursor-pointer items-center">
+														<Checkbox checked={isChecked} onCheckedChange={() => handleToggle(session.id)} className="m-0 size-[15px] cursor-pointer accent-[var(--color-accent)]" />
+													</Label>
+												</TableCell>
+												<TableCell className="w-full max-w-0">
+													<div className="flex min-w-0 cursor-pointer items-center gap-2" onClick={() => handleToggle(session.id)}>
+														<span className="truncate text-control text-text-primary">{session.name || session.preview?.slice(0, 60) || t("common.untitled")}</span>
+														{/* worktree 家族聚合：非主工作区会话打目录名标签，让用户一眼区分会话属于哪个工作区 */}
+														{sessionWorkspaceLabel(session.projectId, family) && <WorkspaceTag label={sessionWorkspaceLabel(session.projectId, family)!} />}
+														{session.backend === "dsh" || session.backend === "imagegen" ? (
+															// DSH/生图会话无来源徽标（source 恒为 pi），用后端徽标区分（与侧栏树一致）
+															<SessionBackendMark backend={session.backend} />
+														) : (
+															session.source && session.source !== "pi" && <SessionSourceBadge source={session.source} />
+														)}
+													</div>
+												</TableCell>
+												<TableCell className="w-40 text-right">
+													<div className="flex items-center justify-end gap-0.5">
+														<Button variant="ghost" size="sm" className="h-auto gap-[3px] rounded-[4px] px-2 text-caption text-text-tertiary transition-all duration-150 hover:bg-bg-hover hover:text-[var(--color-accent)]" onClick={() => props.onRename(session)} title={t("common.rename")}>
+															{t("common.rename")}
+														</Button>
+														<Button variant="ghost" size="sm" className="h-auto gap-[3px] rounded-[4px] px-2 text-caption text-text-tertiary transition-all duration-150 hover:bg-bg-hover hover:text-[var(--color-accent)]" onClick={() => props.onExport(session)} title={t("menu.exportHtml")}>
+															{t("menu.exportHtml")}
+														</Button>
+														<Button variant="ghost" size="sm" className="h-auto gap-[3px] rounded-[4px] px-2 text-caption text-text-tertiary transition-all duration-150 hover:bg-bg-hover hover:text-[var(--color-accent)]" onClick={() => props.onArchive([session])} title={t("sessionManager.archiveAction")}>
+															<workspaceIcons.Archive size={12} aria-hidden="true" />
+															{t("sessionManager.archiveAction")}
+														</Button>
+														<Button variant="ghost" size="sm" className="h-auto gap-[3px] rounded-[4px] px-2 text-caption text-text-tertiary transition-all duration-150 hover:bg-[var(--color-danger-soft)] hover:text-[var(--color-danger)]" onClick={() => props.onDelete([session])} title={t("common.delete")}>
+															{t("common.delete")}
+														</Button>
+													</div>
+												</TableCell>
+											</TableRow>
+										);
+									})}
+								</TableBody>
+							</Table>
+						)}
+					</div>
+				</div>
+			</DialogContent>
+			{/* 已归档行「删除」确认：删除不可恢复，danger 强调；确认后删除并刷新归档列表。
+			    单行/批量统一收敛到数组：length===1 显示会话名，多条显示计数。 */}
+			<AlertDialog
+				open={pendingDeleteArchived !== null}
+				onOpenChange={(next) => {
+					if (!next) setPendingDeleteArchived(null);
+				}}
+			>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>{t("sessionManager.deleteArchivedTitle")}</AlertDialogTitle>
+						<AlertDialogDescription>
+							{pendingDeleteArchived !== null && pendingDeleteArchived.length > 1
+								? t("sessionManager.deleteArchivedBodyMany", { count: pendingDeleteArchived.length })
+								: t("sessionManager.deleteArchivedBody", {
+										name:
+											pendingDeleteArchived === null || pendingDeleteArchived.length === 0
+												? ""
+												: pendingDeleteArchived[0].kind === "pi"
+													? pendingDeleteArchived[0].item.summary.name || pendingDeleteArchived[0].item.summary.preview?.slice(0, 60) || t("common.untitled")
+													: managerArchivedDshLabel(pendingDeleteArchived[0]),
+									})}
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+						<AlertDialogAction
+							className="bg-[var(--color-danger)] text-white hover:bg-[var(--color-danger)]"
+							onClick={() => {
+								const pending = pendingDeleteArchived;
+								setPendingDeleteArchived(null);
+								if (!pending || pending.length === 0) return;
+								const deleting = Promise.all(pending.map((row) => (row.kind === "pi" ? props.deleteArchived(row.item.summary.filePath) : props.deleteArchivedDsh(row.item.dshSessionId))));
+								void deleting.then(loadArchivedRows).catch(() => loadArchivedRows());
+							}}
+						>
+							{t("common.delete")}
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
+		</Dialog>
+	);
+}
+
+/**
+ * 右键菜单外壳（#115 U5）：统一 Radix DropdownMenu + 虚拟坐标 Trigger。
+ * 视口碰撞翻转/焦点圈定/ESC 关闭全部由 Radix 负责；旧 useMenuPosition
+ * 手写测尺寸翻转逻辑与 context-backdrop 遮罩已删除。
+ * 触发器不可见但提供定位矩形（Radix dropdown-menu 无独立 Anchor 部件）。
+ */
+function MenuShell(props: { x: number; y: number; onClose: () => void; className?: string; children: ReactNode }) {
+	return (
+		<DropdownMenu
+			open
+			onOpenChange={(open) => {
+				if (!open) props.onClose();
+			}}
+		>
+			<DropdownMenuTrigger aria-hidden tabIndex={-1} style={{ position: "fixed", left: props.x, top: props.y, width: 0, height: 0, padding: 0, border: 0, background: "transparent", pointerEvents: "none" }} />
+			<DropdownMenuContent align="start" side="bottom" className={props.className}>
+				{props.children}
+			</DropdownMenuContent>
+		</DropdownMenu>
+	);
+}
+
+export function SessionSourceFilterMenu(props: { menu: { projectId: string; x: number; y: number }; filter: ReadonlySet<SessionFilterPill> | null; onToggleSource: (source: SessionFilterPill) => void; onClear: () => void; onClose: () => void }) {
+	// 过滤类别 = 来源 + DSH 后端（DSH 会话 source 恒为 pi，必须按 backend 独立归类，
+	// 否则「只选 Pi」会继续显示 DSH 会话，用户无法单独过滤）。
+	const sources = SESSION_FILTER_PILLS;
+	// 品牌名与图标并列展示：纯图标列用户分不清哪个徽标对应哪个来源（用户反馈）。
+	// 模块级求值与 SessionSourceBadge 的 SOURCE_LABELS 同一惯例。
+	const pillLabels: Record<SessionFilterPill, string> = {
+		pi: t("sessionSource.pi"),
+		codex: t("sessionSource.codex"),
+		claude: t("sessionSource.claude"),
+		opencode: t("sessionSource.opencode"),
+		zcode: t("sessionSource.zcode"),
+		workbuddy: t("sessionSource.workbuddy"),
+		cursor: t("sessionSource.cursor"),
+		dsh: t("sessionBackend.dsh"),
+		imagegen: t("sessionBackend.imagegen"),
+	};
+	// 过滤菜单需要连续勾选，onSelect preventDefault 保持菜单打开
+	return (
+		<MenuShell x={props.menu.x} y={props.menu.y} onClose={props.onClose} className="min-w-44">
+			<DropdownMenuLabel>{t("menu.filterSessions")}</DropdownMenuLabel>
+			<DropdownMenuCheckboxItem
+				checked={props.filter === null}
+				onSelect={(event) => event.preventDefault()}
+				onCheckedChange={(checked) => {
+					if (checked) props.onClear();
+				}}
+			>
+				{t("menu.filterSourceAll")}
+			</DropdownMenuCheckboxItem>
+			<DropdownMenuSeparator />
+			{sources.map((pill) => (
+				<DropdownMenuCheckboxItem key={pill} checked={props.filter !== null && props.filter.has(pill)} onSelect={(event) => event.preventDefault()} onCheckedChange={() => props.onToggleSource(pill)}>
+					{pill === "dsh" ? <DshSourceBadge /> : pill === "imagegen" ? <ImageGenSourceBadge /> : <SessionSourceBadge source={pill} />}
+					<span className="text-body">{pillLabels[pill]}</span>
+				</DropdownMenuCheckboxItem>
+			))}
+		</MenuShell>
+	);
+}
+
+export function ProjectContextMenu(props: {
+	onEditAppearance?: () => void;
+	onEditProject?: () => void;
+	onToggleProjectPinned?: () => void;
+	sections?: readonly import("../../../../shared/types").ProjectSection[];
+	onMoveToSection?: (sectionId?: string) => void;
+	onCreateSection?: () => void;
+	menu: { x: number; y: number; project: Project };
+	onClose: () => void;
+	onNewSession: () => void;
+	onNewAnonymousSession: () => void;
+	onRevealProject: () => void;
+	onOpenWithEditor: () => void;
+	onImportCodexSessions: () => void;
+	onImportClaudeSessions: () => void;
+	onImportOpenCodeSessions: () => void;
+	onImportZCodeSessions: () => void;
+	onImportWorkBuddySessions: () => void;
+	onImportCursorSessions: () => void;
+	/** 导入其他目录的会话（项目目录被移动/改名后找回历史） */
+	onImportDirectorySessions: () => void;
+	onManageProjectResources: () => void;
+	onManageAutomations: () => void;
+	onManageSessions: () => void;
+	onFilterSessions: () => void;
+	onToggleWorktree: () => void;
+	onRefreshProject: () => void;
+	onCopyProjectPath: () => void;
+	onRemoveProject: () => void;
+	/** 重命名项目显示名（仅改 label，不动磁盘目录）；Chat / worktree 子项目不展示。 */
+	onRenameProject: () => void;
+	/** worktree 子项目删除必须走 Git worktree 清理流程，不能只移除目录记录。 */
+	onRemoveWorktree?: () => void;
+	/** 聊天项目目录设置（仅内置 Chat 项目展示；调整会话存储目录，主进程校验不与已注册项目重叠）。 */
+	onChatSettings?: () => void;
+}) {
+	const isWorktreeEnabled = props.menu.project.worktreeEnabled ?? false;
+	return (
+		<MenuShell x={props.menu.x} y={props.menu.y} onClose={props.onClose} className="min-w-56">
+			{/* 新建：把原先项目行上的 + 下拉并入「⋯」菜单，收敛为统一的总操作入口 */}
+			<DropdownMenuLabel>{t("menu.group.create")}</DropdownMenuLabel>
+			<DropdownMenuItem onSelect={props.onNewSession}>
+				<SquarePen className="size-3.5" aria-hidden="true" />
+				{t("app.newNormalSession")}
+			</DropdownMenuItem>
+			<DropdownMenuItem onSelect={props.onNewAnonymousSession}>
+				<UserPlus className="size-3.5" aria-hidden="true" />
+				{t("app.newAnonymousSession")}
+			</DropdownMenuItem>
+			<DropdownMenuSeparator />
+			{/* 打开/定位：使用频率最高的入口置顶（定位、换编辑器、复制路径） */}
+			<DropdownMenuLabel>{t("menu.group.open")}</DropdownMenuLabel>
+			<DropdownMenuItem onSelect={props.onRevealProject}>
+				<FolderSearch className="size-3.5" aria-hidden="true" />
+				{t("menu.revealProject")}
+			</DropdownMenuItem>
+			<DropdownMenuItem onSelect={props.onOpenWithEditor}>
+				<Code2 className="size-3.5" aria-hidden="true" />
+				{t("app.openWithEditor")}
+			</DropdownMenuItem>
+			<DropdownMenuItem onSelect={props.onCopyProjectPath}>
+				<Link2 className="size-3.5" aria-hidden="true" />
+				{t("menu.copyProjectPath")}
+			</DropdownMenuItem>
+			<DropdownMenuSeparator />
+			{/* 项目管理：会话/资源/过滤/工作区/刷新集中一组，删除式操作不混入 */}
+			<DropdownMenuLabel>{t("menu.group.manage")}</DropdownMenuLabel>
+			{props.onEditProject && <DropdownMenuItem onSelect={props.onEditProject}><Pencil className="size-3.5" aria-hidden="true" />{t("projectEditor.edit")}</DropdownMenuItem>}
+			{props.onToggleProjectPinned && <DropdownMenuItem onSelect={props.onToggleProjectPinned}><Pin className="size-3.5" aria-hidden="true" />{t(props.menu.project.pinned ? "projectEditor.unpin" : "projectEditor.pin")}</DropdownMenuItem>}
+			{props.onEditAppearance && !props.onEditProject && (
+				<DropdownMenuItem onSelect={props.onEditAppearance}>
+					<Pencil className="size-3.5" aria-hidden="true" />
+					{t("sidebar.projectAppearance")}
+				</DropdownMenuItem>
+			)}
+			{/* 重命名仅对普通顶级项目开放：聊天项目名固定、worktree 子项目 name 承载 git 分支名 */}
+			{!props.menu.project.kind && !props.menu.project.worktreeParentId && !props.onEditProject && (
+				<DropdownMenuItem onSelect={props.onRenameProject}>
+					<Pencil className="size-3.5" aria-hidden="true" />
+					{t("menu.renameProject")}
+				</DropdownMenuItem>
+			)}
+			{!props.menu.project.kind && !props.menu.project.worktreeParentId && props.onMoveToSection && <SectionMoveMenu sections={props.sections} sectionId={props.menu.project.sectionId} onMove={props.onMoveToSection} onCreate={props.onCreateSection} />}
+			{/* 聊天项目固定名但目录可迁移：目录设置仅对 Chat 展示，其余项目没有此入口 */}
+			{props.menu.project.kind === "chat" && props.onChatSettings && (
+				<DropdownMenuItem onSelect={props.onChatSettings}>
+					<Settings2 className="size-3.5" aria-hidden="true" />
+					{t("app.chatProjectSettings")}
+				</DropdownMenuItem>
+			)}
+			<DropdownMenuItem onSelect={props.onManageSessions}>
+				<List className="size-3.5" aria-hidden="true" />
+				{t("menu.manageSessions")}
+			</DropdownMenuItem>
+			<DropdownMenuItem onSelect={props.onManageAutomations}>
+				<Clock className="size-3.5" aria-hidden="true" />
+				{t("automation.title")}
+			</DropdownMenuItem>
+			{/* 内置聊天项目没有 .pi/.agents 资源目录，不暴露项目管理入口，避免打开即报
+			    "Chat 项目不支持项目级资源"（由弹窗本体兜底） */}
+			{props.menu.project.kind !== "chat" && (
+				<DropdownMenuItem onSelect={props.onManageProjectResources}>
+					<Boxes className="size-3.5" aria-hidden="true" />
+					{t("menu.projectResources")}
+				</DropdownMenuItem>
+			)}
+			<DropdownMenuItem onSelect={props.onFilterSessions}>
+				<Filter className="size-3.5" aria-hidden="true" />
+				{t("menu.filterSessions")}
+			</DropdownMenuItem>
+			<DropdownMenuItem onSelect={props.onRefreshProject}>
+				<RefreshCw className="size-3.5" aria-hidden="true" />
+				{t("app.projectRefresh")}
+			</DropdownMenuItem>
+			{/* Chat 内置项目没有 Git 工作区概念（存储目录即会话宿主目录），工作区开关无意义；仅普通项目展示 */}
+			{props.menu.project.kind !== "chat" && (
+				<DropdownMenuItem onSelect={props.onToggleWorktree}>
+					<GitBranch className="size-3.5" aria-hidden="true" />
+					{isWorktreeEnabled ? t("menu.disableWorktree") : t("menu.enableWorktree")}
+				</DropdownMenuItem>
+			)}
+			{/* 导入：外部会话迁移入口（Codex/Claude/OpenCode/ZCode），二级菜单收拢，避免主菜单过长。
+			    Chat 项目没有工作目录可扫描外部会话库，移除与删除对 Chat 一并隐藏（内置项目不可删）。 */}
+			{props.menu.project.kind !== "chat" && (
+				<>
+					<DropdownMenuSeparator />
+					<DropdownMenuSub>
+						<DropdownMenuSubTrigger>
+							<Download className="size-3.5" aria-hidden="true" />
+							{t("menu.importSessions")}
+						</DropdownMenuSubTrigger>
+						<DropdownMenuSubContent>
+							<DropdownMenuItem onSelect={props.onImportCodexSessions}>{t("menu.importCodex")}</DropdownMenuItem>
+							<DropdownMenuItem onSelect={props.onImportClaudeSessions}>{t("menu.importClaude")}</DropdownMenuItem>
+							<DropdownMenuItem onSelect={props.onImportOpenCodeSessions}>{t("menu.importOpenCode")}</DropdownMenuItem>
+							<DropdownMenuItem onSelect={props.onImportZCodeSessions}>{t("menu.importZCode")}</DropdownMenuItem>
+							<DropdownMenuItem onSelect={props.onImportWorkBuddySessions}>{t("menu.importWorkBuddy")}</DropdownMenuItem>
+							<DropdownMenuItem onSelect={props.onImportCursorSessions}>{t("menu.importCursor")}</DropdownMenuItem>
+							{/* 目录移动/改名后历史找不到时的找回入口：源目录现选，不复制文件。
+							    放在「导入会话」子菜单最后并加分隔线，与「其它工具导入」区分开。 */}
+							<DropdownMenuSeparator />
+							<DropdownMenuItem onSelect={props.onImportDirectorySessions}>{t("menu.importDirectorySessions")}</DropdownMenuItem>
+						</DropdownMenuSubContent>
+					</DropdownMenuSub>
+					<DropdownMenuSeparator />
+					{/* 危险区：worktree 子项目复用此菜单时，删除必须经 Git worktree 清理流程，
+					    以保留分支/目录删除确认与运行中 Agent 保护。 */}
+					<DropdownMenuItem variant="destructive" onSelect={props.onRemoveWorktree ?? props.onRemoveProject}>
+						<Trash2 className="size-3.5" aria-hidden="true" />
+						{props.onRemoveWorktree ? t("app.worktreeRemoveConfirmTitle") : t("menu.removeProject")}
+					</DropdownMenuItem>
+				</>
+			)}
+		</MenuShell>
+	);
+}
+
+/** 侧栏菜单的运行控制项：与 Tab 下拉共用同一套策略结论（全状态可用）。 */
+export type SidebarRunControl = {
+	capabilities: SessionRunCapabilities;
+	busy?: boolean;
+	/** 关闭 Agent 进行中（closeAgent 期间）：菜单项据此显示进度文案。 */
+	isStopping?: boolean;
+	isRestarting?: boolean;
+	isReloading?: boolean;
+	/**
+	 * 当前绑定运行实例的 agentId（pi 每次 spawn 随机生成）。
+	 * 只服务于「复制 Agent ID」：排查问题时要把它贴进日志/工单，而它与会话记录 id
+	 * 不是一回事（SessionRecord.id 跨重启稳定，agentId 每次启动都换）。
+	 * 无绑定（从未启动/已解绑）时为 undefined，菜单项随之隐藏。
+	 */
+	agentId?: string;
+	onAction: (action: SessionRunAction) => void;
+};
+
+/**
+ * 运行控制菜单组（侧栏通用）：任意状态都渲染，按策略置灰。
+ * 主控项在未启动/失败/已关闭时显示「启动 Agent」，live 时显示「重启会话」。
+ */
+function SidebarRunControlItems(props: { runControl: SidebarRunControl }) {
+	const { runControl } = props;
+	const capabilities = runControl.capabilities;
+	const disabled = Boolean(runControl.busy) || capabilities.pending;
+
+	const primaryDisabled = disabled || !canRunSessionAction(capabilities, "start");
+	const abortDisabled = disabled || !canRunSessionAction(capabilities, "abort");
+	const reloadDisabled = disabled || !canRunSessionAction(capabilities, "reload");
+
+	const primaryLabel = runControl.isRestarting ? t("app.restarting") : capabilities.primaryAction === "start" ? t("menu.startAgent") : t("menu.restartSession");
+
+	return (
+		<>
+			<DropdownMenuSeparator />
+			<DropdownMenuItem disabled={primaryDisabled} style={primaryDisabled ? { opacity: 0.4 } : undefined} onSelect={() => runControl.onAction(capabilities.primaryAction)}>
+				<span className="inline-flex items-center gap-2">
+					{capabilities.primaryAction === "start" ? <Play className="size-3.5" aria-hidden="true" /> : <RotateCw className="size-3.5" aria-hidden="true" />}
+					{primaryLabel}
+				</span>
+			</DropdownMenuItem>
+			<DropdownMenuItem
+				disabled={abortDisabled}
+				style={abortDisabled ? { opacity: 0.4 } : undefined}
+				// 「停止回答」= abort：只中断当前正在跑的回合，进程与绑定保留；
+				// 杀进程的入口是菜单底部的「关闭 Agent」（两者语义不同，别合并）。
+				title={t("menu.stopAnswerHint")}
+				onSelect={() => runControl.onAction("abort")}
+			>
+				<span className="inline-flex items-center gap-2">
+					<CircleStop className="size-3.5" aria-hidden="true" />
+					{t("menu.stopAnswer")}
+				</span>
+			</DropdownMenuItem>
+			<DropdownMenuItem disabled={reloadDisabled} style={reloadDisabled ? { opacity: 0.4 } : undefined} onSelect={() => runControl.onAction("reload")}>
+				<span className="inline-flex items-center gap-2">
+					<RefreshCw className="size-3.5" aria-hidden="true" />
+					{t("menu.reloadSession")}
+				</span>
+			</DropdownMenuItem>
+		</>
+	);
+}
+
+export function AgentContextMenu(props: {
+	catalogSessionId?: string;
+	sectionMove?: SectionMoveMenuProps;
+	menu: { x: number; y: number; agent: AgentTab };
+	actionLoading?: "copy" | "export" | null;
+	onClose: () => void;
+	onRename: () => void;
+	isPinned?: boolean;
+	onTogglePinned?: () => void;
+	onExport: () => void;
+	onCopySession: () => void;
+	onCopySessionFilePath: () => void;
+	/** 打开 RPC 日志：未开启时先开启记录，再弹“已打开”提醒框（含查看入口） */
+	onOpenRpcLogging?: () => void;
+	/** 切换式 RPC 日志开关（SidebarContent 当前实现），与 onOpenRpcLogging 兼容共存 */
+	onToggleRpcLogging?: () => void;
+	/** 未启动（无 live runtime）的 agent 不能开启记录：菜单项置灰并给出说明 */
+	rpcToggleDisabled?: boolean;
+	isRpcLogging?: boolean;
+	/** 打开实时日志查看弹窗（仅开启记录后可用） */
+	onOpenLogs?: () => void;
+	onOpenSessionFile?: () => void;
+	/** 运行控制（全状态：启动/停止/重启/重载，能力由调用方按状态算好）。 */
+	runControl?: SidebarRunControl;
+	/** 打开当前 agent 对应会话的代理设置弹框（网络代理）；宿主在 App 层。 */
+	onOpenProxySetting?: () => void;
+	onCloseAgent: () => void;
+	/** 运行中也可删：主进程先停后删，不必先关 Agent。 */
+	onDeleteSession?: () => void;
+}) {
+	const busy = Boolean(props.actionLoading);
+	return (
+		<MenuShell x={props.menu.x} y={props.menu.y} onClose={props.onClose}>
+			<DropdownMenuItem disabled={busy} onSelect={props.onRename}>
+				<Pencil className="size-3.5" aria-hidden="true" />
+				{t("common.rename")}
+			</DropdownMenuItem>
+			{props.onTogglePinned && (
+				<DropdownMenuItem disabled={busy} onSelect={props.onTogglePinned}>
+					{props.isPinned ? <PinOff className="size-3.5" aria-hidden="true" /> : <Pin className="size-3.5" aria-hidden="true" />}
+					{t(props.isPinned ? "menu.unpinSession" : "menu.pinSession")}
+				</DropdownMenuItem>
+			)}
+			{/* DSH 运行中会话的复制走 clone 分流（fork 无锚点完整副本），保留入口；
+			    导出 HTML 无 DSH 实现（G10 待决策），对 dsh agent 隐藏 */}
+			<DropdownMenuItem disabled={busy} onSelect={props.onCopySession}>
+				{props.actionLoading === "copy" && <span className="mini-loader animate-pideck-spin" />}
+				<Copy className="size-3.5" aria-hidden="true" />
+				{props.actionLoading === "copy" ? t("menu.copying") : sidebarSectionCopy().fork}
+			</DropdownMenuItem>
+			{props.sectionMove && <SectionMoveMenu {...props.sectionMove} />}
+			{props.catalogSessionId && <SessionContextExtras sessionId={props.catalogSessionId} agentId={props.menu.agent.id} disabled={busy} copySession={props.onCopySession} copyPath={props.onCopySessionFilePath} />}
+			{props.menu.agent.backend !== "dsh" && (
+				<DropdownMenuItem disabled={busy} onSelect={props.onExport}>
+					{props.actionLoading === "export" && <span className="mini-loader animate-pideck-spin" />}
+					<FileDown className="size-3.5" aria-hidden="true" />
+					{props.actionLoading === "export" ? t("menu.exporting") : t("menu.exportHtml")}
+				</DropdownMenuItem>
+			)}
+			{props.menu.agent.sessionPath && (
+				<>
+					{/* DSH 会话文件是 zstd 压缩的持久化日志，系统默认程序打开无意义：只留复制 */}
+					{props.menu.agent.backend !== "dsh" && (
+						<DropdownMenuItem disabled={busy} onSelect={props.onOpenSessionFile}>
+							<FileText className="size-3.5" aria-hidden="true" />
+							{t("menu.openAgentSessionFile")}
+						</DropdownMenuItem>
+					)}
+				</>
+			)}
+			{/* 会话运行控制：全状态可用（启动/停止/重载三项按策略置灰） */}
+			{props.runControl && <SidebarRunControlItems runControl={props.runControl} />}
+			{/* 会话代理：与 Session 菜单同源（同一弹框宿主），agent 入口此前缺失导致「Chat 里找不到代理」 */}
+			{props.onOpenProxySetting && (
+				<DropdownMenuItem disabled={busy} onSelect={props.onOpenProxySetting}>
+					<Settings2 className="size-3.5" aria-hidden="true" />
+					{t("menu.sessionProxy")}
+				</DropdownMenuItem>
+			)}
+			<DropdownMenuSeparator />
+			<DropdownMenuItem
+				disabled={busy || props.rpcToggleDisabled}
+				// 置灰时仍给出原因提示，避免用户以为功能坏了
+				title={props.rpcToggleDisabled ? t("menu.rpcLoggingRequiresRuntime") : undefined}
+				onSelect={props.onToggleRpcLogging ?? props.onOpenRpcLogging}
+			>
+				<Radio className="size-3.5" aria-hidden="true" />
+				{props.isRpcLogging ? t("menu.rpcLoggingOn") : t("menu.rpcLogging")}
+			</DropdownMenuItem>
+			{props.isRpcLogging && (
+				<DropdownMenuItem disabled={busy} onSelect={props.onOpenLogs}>
+					<ScrollText className="size-3.5" aria-hidden="true" />
+					{t("menu.rpcLogView")}
+				</DropdownMenuItem>
+			)}
+			<DropdownMenuSeparator />
+			<DropdownMenuItem variant="destructive" disabled={busy} title={t("menu.closeAgentHint")} onSelect={props.onCloseAgent}>
+				<XCircle className="size-3.5" aria-hidden="true" />
+				{t("menu.closeAgent")}
+			</DropdownMenuItem>
+			{props.onDeleteSession && (
+				<DropdownMenuItem variant="destructive" disabled={busy} onSelect={props.onDeleteSession}>
+					<Trash2 className="size-3.5" aria-hidden="true" />
+					{t("common.delete")}
+				</DropdownMenuItem>
+			)}
+		</MenuShell>
+	);
+}
+
+export function DraftSessionContextMenu(props: {
+	menu: { x: number; y: number };
+	sectionMove?: SectionMoveMenuProps;
+	onClose: () => void;
+	/** 草稿会话也能直接启动 Agent（不必先打开会话发消息）——全状态可操作的补齐点。 */
+	runControl?: SidebarRunControl;
+	onDelete: () => void;
+}) {
+	return (
+		<MenuShell x={props.menu.x} y={props.menu.y} onClose={props.onClose}>
+			{props.sectionMove && <SectionMoveMenu {...props.sectionMove} />}
+			{props.runControl && (
+				<>
+					<SidebarRunControlItems runControl={props.runControl} />
+					<DropdownMenuSeparator />
+				</>
+			)}
+			<DropdownMenuItem variant="destructive" onSelect={props.onDelete}>
+				<Trash2 className="size-3.5" aria-hidden="true" />
+				{t("common.delete")}
+			</DropdownMenuItem>
+		</MenuShell>
+	);
+}
+
+export function SessionContextMenu(props: {
+	menu: { x: number; y: number; session: SessionSummary };
+	sectionMove?: SectionMoveMenuProps;
+	actionLoading?: "copy" | "export" | null;
+	onClose: () => void;
+	onRename: () => void;
+	isPinned?: boolean;
+	onTogglePinned?: () => void;
+	onExport: () => void;
+	onCopySession: () => void;
+	onCopySessionFilePath: () => void;
+	onOpenSessionFile?: () => void;
+	/** 运行控制（全状态：启动/停止/重启/重载，能力由调用方按状态算好）。 */
+	runControl?: SidebarRunControl;
+	/** 打开会话代理设置弹框（菜单项「会话代理」） */
+	onOpenProxySetting?: () => void;
+	/** 会话是否有文件路径（DSH 会话无 pi 会话文件：隐藏「复制路径/打开文件」） */
+	hasFilePath?: boolean;
+	/** RPC 日志菜单组（与 AgentContextMenu 同语义）：仅会话有 live runtime 时显示 */
+	canRpcLog?: boolean;
+	rpcToggleDisabled?: boolean;
+	isRpcLogging?: boolean;
+	/** 打开 RPC 日志：未开启时先开启记录，再弹“已打开”提醒框（含查看入口） */
+	onOpenRpcLogging?: () => void;
+	/** 切换式 RPC 日志开关（SidebarContent 当前实现），与 onOpenRpcLogging 兼容共存 */
+	onToggleRpcLogging?: () => void;
+	onOpenLogs?: () => void;
+	onArchiveSession: () => void;
+	onDeleteSession: () => void;
+}) {
+	const busy = Boolean(props.actionLoading);
+	// 历史会话（无 runtime）不展示 RPC 日志项：没有运行中的 pi 子进程就无日志可记/可看
+	const showRpcGroup = Boolean(props.canRpcLog);
+	return (
+		<MenuShell x={props.menu.x} y={props.menu.y} onClose={props.onClose}>
+			<DropdownMenuItem disabled={busy} onSelect={props.onRename}>
+				<Pencil className="size-3.5" aria-hidden="true" />
+				{t("common.rename")}
+			</DropdownMenuItem>
+			{props.onTogglePinned && (
+				<DropdownMenuItem disabled={busy} onSelect={props.onTogglePinned}>
+					{props.isPinned ? <PinOff className="size-3.5" aria-hidden="true" /> : <Pin className="size-3.5" aria-hidden="true" />}
+					{t(props.isPinned ? "menu.unpinSession" : "menu.pinSession")}
+				</DropdownMenuItem>
+			)}
+			{/* 运行控制：全状态可用（历史会话未启动时主控项即「启动 Agent」） */}
+			{props.runControl && <SidebarRunControlItems runControl={props.runControl} />}
+			{/* DSH 历史会话无宿主文件可复制/导出（主进程显式拒绝，A8/A9）：隐藏入口 */}
+			<DropdownMenuItem disabled={busy} onSelect={props.onOpenProxySetting}>
+				<Settings2 className="size-3.5" aria-hidden="true" />
+				{t("menu.sessionProxy")}
+			</DropdownMenuItem>
+			{props.menu.session.backend !== "dsh" && (
+				<DropdownMenuItem disabled={busy} onSelect={props.onCopySession}>
+					{props.actionLoading === "copy" && <span className="mini-loader animate-pideck-spin" />}
+					<Copy className="size-3.5" aria-hidden="true" />
+					{props.actionLoading === "copy" ? t("menu.copying") : sidebarSectionCopy().fork}
+				</DropdownMenuItem>
+			)}
+			{props.sectionMove && <SectionMoveMenu {...props.sectionMove} />}
+			<SessionContextExtras sessionId={props.menu.session.id} agentId={props.runControl?.agentId} disabled={busy} canCopy={props.menu.session.backend !== "dsh"} copySession={props.onCopySession} copyPath={props.onCopySessionFilePath} />
+			{props.menu.session.backend !== "dsh" && (
+				<DropdownMenuItem disabled={busy} onSelect={props.onExport}>
+					{props.actionLoading === "export" && <span className="mini-loader animate-pideck-spin" />}
+					<FileDown className="size-3.5" aria-hidden="true" />
+					{props.actionLoading === "export" ? t("menu.exporting") : t("menu.exportHtml")}
+				</DropdownMenuItem>
+			)}
+			{props.hasFilePath !== false && (
+				<>
+					<DropdownMenuSeparator />
+					{/* DSH 会话文件是 zstd 压缩的持久化日志，系统默认程序打开无意义：只留复制 */}
+					{props.menu.session.backend !== "dsh" && (
+						<DropdownMenuItem disabled={busy} onSelect={props.onOpenSessionFile}>
+							<FileText className="size-3.5" aria-hidden="true" />
+							{t("menu.openSessionFile")}
+						</DropdownMenuItem>
+					)}
+				</>
+			)}
+			{showRpcGroup && (
+				<>
+					<DropdownMenuItem
+						disabled={busy || props.rpcToggleDisabled}
+						// 置灰时仍给出原因提示，避免用户以为功能坏了
+						title={props.rpcToggleDisabled ? t("menu.rpcLoggingRequiresRuntime") : undefined}
+						onSelect={props.onToggleRpcLogging ?? props.onOpenRpcLogging}
+					>
+						<Radio className="size-3.5" aria-hidden="true" />
+						{props.isRpcLogging ? t("menu.rpcLoggingOn") : t("menu.rpcLogging")}
+					</DropdownMenuItem>
+					{props.isRpcLogging && (
+						<DropdownMenuItem disabled={busy} onSelect={props.onOpenLogs}>
+							<ScrollText className="size-3.5" aria-hidden="true" />
+							{t("menu.rpcLogView")}
+						</DropdownMenuItem>
+					)}
+				</>
+			)}
+			<DropdownMenuSeparator />
+			<DropdownMenuItem disabled={busy} onSelect={props.onArchiveSession}>
+				<workspaceIcons.Archive className="size-3.5" aria-hidden="true" />
+				{t("menu.archiveSession")}
+			</DropdownMenuItem>
+			<DropdownMenuItem variant="destructive" disabled={busy} onSelect={props.onDeleteSession}>
+				<Trash2 className="size-3.5" aria-hidden="true" />
+				{t("common.delete")}
+			</DropdownMenuItem>
+		</MenuShell>
+	);
+}
+export function ProjectAvatar(props: { name: string; kind?: "chat" | "project"; status?: "idle" | "running" | "starting" | "error" }) {
+	const StatusIcon = props.status === "running" ? LoaderCircle : props.status === "starting" ? CircleDot : props.status === "error" ? CircleAlert : null;
+	return (
+		<div className={cn("conversation-avatar project-avatar relative", props.kind === "chat" && "chat-avatar", props.status && `avatar-status-${props.status}`)} title={t("app.projectAvatarTitle", { name: props.name })} data-avatar-status={props.status ?? "idle"}>
+			{props.kind === "chat" ? <MessageCircle size={16} strokeWidth={1.9} /> : <Folder size={16} strokeWidth={1.8} />}
+			{StatusIcon && (
+				<span className="avatar-status-indicator" aria-label={props.status}>
+					<StatusIcon size={8} strokeWidth={2.5} className={props.status === "running" ? "animate-pideck-spin" : undefined} />
+				</span>
+			)}
+		</div>
+	);
+}
+
+type EntryAction = {
+	active?: boolean;
+	label: string;
+	onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
+	icon: ReactNode;
+};
+export function WorktreeCreateDialog(props: { projectId: string; creating: boolean; onCreate: (branchName: string) => void; onClose: () => void }) {
+	const [name, setName] = useState("");
+	const inputRef = useRef<HTMLInputElement>(null);
+
+	useEffect(() => {
+		inputRef.current?.focus();
+	}, []);
+
+	// 预览最终创建的分支名：与后端 WorktreeService 共用 worktreeSlugify（shared 纯函数），
+	// 避免输入与最终分支名脱节（issue #166）。
+	const previewSlug = useMemo(() => worktreeSlugify(name), [name]);
+
+	// #115 U5：外壳换 shadcn Dialog；分支名预览逻辑不变
+	return (
+		<Dialog
+			open
+			onOpenChange={(open) => {
+				if (!open) props.onClose();
+			}}
+		>
+			<DialogContent className="sm:max-w-sm worktree-create-dialog">
+				<DialogHeader>
+					<DialogTitle>{t("app.worktreeCreateTitle")}</DialogTitle>
+				</DialogHeader>
+				<Input
+					ref={inputRef}
+					type="text"
+					className="worktree-create-input"
+					placeholder={t("app.worktreeCreatePlaceholder")}
+					value={name}
+					onChange={(e) => setName(e.target.value)}
+					onKeyDown={(e) => {
+						if (e.key === "Enter" && name.trim()) {
+							props.onCreate(name.trim());
+						}
+						if (e.key === "Escape") props.onClose();
+					}}
+					disabled={props.creating}
+				/>
+				{name.trim() && <p className="worktree-create-preview">{t("app.worktreeBranchPreview", { name: previewSlug })}</p>}
+				<DialogFooter>
+					<Button variant="outline" onClick={props.onClose} disabled={props.creating}>
+						{t("common.cancel")}
+					</Button>
+					<Button disabled={!name.trim() || props.creating} onClick={() => props.onCreate(name.trim())}>
+						{props.creating ? t("app.worktreeCreating") : t("app.worktreeCreate")}
+					</Button>
+				</DialogFooter>
+			</DialogContent>
+		</Dialog>
+	);
+}
+
+/**
+ * RPC 日志已打开提醒弹框：开启记录后告知用户已可查看，
+ * “查看日志”直接打开实时日志查看弹窗（RpcLogViewer）。
+ */
+export function RpcLogOpenedDialog(props: { onView: () => void; onClose: () => void }) {
+	return (
+		<AlertDialog
+			open
+			onOpenChange={(open) => {
+				if (!open) props.onClose();
+			}}
+		>
+			<AlertDialogContent>
+				<AlertDialogHeader>
+					<AlertDialogTitle>{t("rpc.logOpenedTitle")}</AlertDialogTitle>
+					<AlertDialogDescription>{t("rpc.logOpenedDescription")}</AlertDialogDescription>
+				</AlertDialogHeader>
+				<AlertDialogFooter>
+					<AlertDialogCancel onClick={props.onClose}>{t("common.cancel")}</AlertDialogCancel>
+					<AlertDialogAction onClick={props.onView}>{t("rpc.logViewNow")}</AlertDialogAction>
+				</AlertDialogFooter>
+			</AlertDialogContent>
+		</AlertDialog>
+	);
+}

@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "bundleSha256": "1d4cc000a8b3d2787b48d31ffa978e07a5d59d2d3b80c19570562ed62fc23633",
+  "fileCount": 13,
+  "files": [
+    {
+      "name": "pi-deck-ask-question.ts",
+      "sha256": "e995764858fb8c09b3d57b3c46ae22d1d172c73f0b97fbf691bc9a67cbc59b15",
+      "bytes": 21037
+    },
+    {
+      "name": "pi-deck-goal-mode.ts",
+      "sha256": "524501221230d15594936bd8ffcfeec55ddf199b60376310325935d1c89b2020",
+      "bytes": 12166
+    },
+    {
+      "name": "pi-deck-nul-redirect-fix.ts",
+      "sha256": "d450aa00781a5cedccad426e91aa49d494702398974ec31ef4b3e43ffd97a45d",
+      "bytes": 5734
+    },
+    {
+      "name": "pi-deck-plan-mode.ts",
+      "sha256": "101511e4cd0996b6f5ed03108f83b1c0036e6c1e8cc4e18e7bc3beb9d4e9b11c",
+      "bytes": 18871
+    },
+    {
+      "name": "pi-deck-request-size-recovery.ts",
+      "sha256": "71c0215a8d090a65da3f01b7da9fecf6265a1e7b32a396b20b7b9d5d2627e58f",
+      "bytes": 14456
+    },
+    {
+      "name": "pi-deck-retry-no-body.ts",
+      "sha256": "19c5ce6e3e1aa0e89af5d05d3a3c5e0e28113ec6de7d1b052ae533ef45014460",
+      "bytes": 15844
+    },
+    {
+      "name": "pi-deck-security-gate.ts",
+      "sha256": "692ab0cb714b12362bfe0102f19297b55f4262d06d32952abb55cf6d7fca6891",
+      "bytes": 22592
+    },
+    {
+      "name": "pi-deck-session-title.ts",
+      "sha256": "fe5734a430b0686040b74164e6aa1b8bf59c55c9331201d38452812d4f677477",
+      "bytes": 24166
+    },
+    {
+      "name": "pi-deck-subagents.ts",
+      "sha256": "aeead9e2733a5be65198f7b57f8138855c87f43a717dac134adbd9dfa67a68e8",
+      "bytes": 29013
+    },
+    {
+      "name": "pi-deck-todo-state.ts",
+      "sha256": "2b2c30b84cf07257a2277ef2c34883a06f56c6003951ba44d8390ccb25455b44",
+      "bytes": 20037
+    },
+    {
+      "name": "pi-deck-todo.ts",
+      "sha256": "7434ebaf3e2ccf3a12a6997e620c0745c389d1871e19c2f609fb5abee62cd7dd",
+      "bytes": 16400
+    },
+    {
+      "name": "pi-deck-trash-guard.ts",
+      "sha256": "db1753e697824cd0de37bf48c5eba56f7d822089c060398561f6cbf108a5b600",
+      "bytes": 19539
+    },
+    {
+      "name": "pi-deck-vision.ts",
+      "sha256": "fb1a113b30a055312cbcf6be78003b5f3eb652fd91c6337bcbf39ad7962f1768",
+      "bytes": 59345
+    }
+  ]
+}

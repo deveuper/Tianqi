@@ -1,0 +1,10 @@
+{
+  "id": "twemoji-dog",
+  "displayName": "小狗",
+  "description": "活泼的小狗，跟随 Pi 的工作状态变化。",
+  "spritesheetPath": "spritesheet.webp",
+  "columns": 8,
+  "rows": 9,
+  "cellWidth": 192,
+  "cellHeight": 208
+}

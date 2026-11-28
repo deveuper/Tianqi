@@ -1,0 +1,313 @@
+{
+  "name": "tianqi-desktop",
+  "version": "1.0.31",
+  "dshRuntimeVersion": "0.1.5-rc.1",
+  "packageManager": "npm@11.6.2",
+  "engines": {
+    "npm": "^11.6.2"
+  },
+  "description": "Pi DeveAgent Desktop — an independent Pi workspace",
+  "private": true,
+  "license": "MIT",
+  "keywords": [
+    "pi",
+    "pi-agent",
+    "ai-coding-agent",
+    "coding-agent",
+    "electron",
+    "electron-app",
+    "desktop",
+    "desktop-app",
+    "rpc",
+    "agent",
+    "ai-assistant",
+    "local-ai",
+    "developer-tools",
+    "productivity",
+    "workspace",
+    "session-management",
+    "git",
+    "terminal",
+    "monaco-editor",
+    "claude-code",
+    "codex",
+    "multi-project",
+    "typescript",
+    "windows",
+    "macos",
+    "linux",
+    "open-source"
+  ],
+  "main": "out/main/index.js",
+  "scripts": {
+    "build": "electron-vite build",
+    "typecheck": "tsc --noEmit",
+    "pack": "npm run build && electron-builder --win --x64 --dir --config electron-builder.local.cjs",
+    "make-icon": "node scripts/make-icon.js --deveagent"
+  },
+  "dependencies": {
+    "@electron-toolkit/utils": "^4.0.0",
+    "@larksuiteoapi/node-sdk": "^1.67.0",
+    "electron-updater": "^6.8.9",
+    "ignore": "^5.3.2",
+    "koffi": "^3.2.1",
+    "minimatch": "^10.2.5",
+    "node-pty": "^1.1.0",
+    "sharp": "^0.34.5",
+    "smol-toml": "^1.8.0",
+    "sql.js": "^1.14.1",
+    "tar": "^7.5.15",
+    "undici": "^6.28.0"
+  },
+  "build": {
+    "appId": "local.piagent.desktop.codex",
+    "productName": "Pi DeveAgent",
+    "protocols": [
+      {
+        "name": "Pi DeveAgent Agent Link",
+        "schemes": [
+          "pideck"
+        ]
+      }
+    ],
+    "asar": true,
+    "compression": "maximum",
+    "afterPack": "./scripts/after-pack-cleanup.js",
+    "npmRebuild": false,
+    "asarUnpack": [
+      "node_modules/sql.js/dist/*.wasm",
+      "out/main/hostEntry.js",
+      "node_modules/node-pty/**",
+      "node_modules/@deepseek-ai/dsh-subprocess-local/node_modules/node-pty/**",
+      "node_modules/dsh-tool-pwsh-persistent/node_modules/node-pty/**",
+      "node_modules/**/@img/sharp-*/**",
+      "node_modules/@koromix/koffi-win32-x64/**",
+      "node_modules/node-addon-require-builtin-win32-x64-msvc/**"
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "icon": "build/icon",
+    "files": [
+      "out/**/*",
+      "package.json",
+      "!node_modules/sql.js/dist/*-asm*",
+      "!node_modules/sql.js/dist/*-debug*",
+      "!node_modules/sql.js/dist/*browser*",
+      "!node_modules/sql.js/dist/worker*",
+      "!node_modules/@larksuiteoapi/node-sdk/es/**"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/extensions",
+        "to": "extensions",
+        "filter": [
+          "*.ts",
+          "extensions-manifest.json"
+        ]
+      },
+      {
+        "from": "resources/skills",
+        "to": "skills",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "resources/prompts",
+        "to": "prompts",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "node_modules/undici",
+        "to": "extensions/node_modules/undici"
+      },
+      {
+        "from": "resources/xueprompts.db",
+        "to": "xueprompts.db"
+      },
+      {
+        "from": "resources/quick-messages.default.json",
+        "to": "quick-messages.default.json"
+      },
+      {
+        "from": "resources/pi-auth-host.mjs",
+        "to": "pi-auth-host.mjs"
+      },
+      {
+        "from": "resources/pi-ai-catalog.json",
+        "to": "pi-ai-catalog.json"
+      },
+      {
+        "from": "resources/pi-ai-catalog.manifest.json",
+        "to": "pi-ai-catalog.manifest.json"
+      },
+      {
+        "from": "build/pets",
+        "to": "pets",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "extraMetadata": {
+      "main": "out/main/index.js"
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        "nsis",
+        "portable",
+        "zip"
+      ],
+      "artifactName": "${productName}-${version}-win.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "${productName}-${version}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-portable.${ext}"
+    },
+    "mac": {
+      "icon": "build/icon.icns",
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.developer-tools"
+    },
+    "linux": {
+      "icon": "build/icons",
+      "target": [
+        "AppImage",
+        "deb",
+        "tar.gz"
+      ],
+      "category": "Development",
+      "maintainer": "ayuayue <ayuayue@users.noreply.github.com>"
+    },
+    "appImage": {
+      "artifactName": "${productName}-${arch}.${ext}"
+    },
+    "publish": null
+  },
+  "devDependencies": {
+    "@ai-sdk/react": "^4.0.51",
+    "@astron-team/skillhub": "^0.1.8",
+    "@biomejs/biome": "2.3.11",
+    "@codemirror/autocomplete": "^6.20.3",
+    "@codemirror/commands": "^6.10.4",
+    "@codemirror/lang-cpp": "^6.0.3",
+    "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-go": "^6.0.1",
+    "@codemirror/lang-html": "^6.4.12",
+    "@codemirror/lang-java": "^6.0.2",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-less": "^6.0.2",
+    "@codemirror/lang-markdown": "^6.5.2",
+    "@codemirror/lang-python": "^6.2.1",
+    "@codemirror/lang-rust": "^6.0.2",
+    "@codemirror/lang-sass": "^6.0.2",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/lang-xml": "^6.1.0",
+    "@codemirror/lang-yaml": "^6.1.3",
+    "@codemirror/language": "^6.12.4",
+    "@codemirror/legacy-modes": "^6.5.3",
+    "@codemirror/lint": "^6.9.7",
+    "@codemirror/search": "^6.7.1",
+    "@codemirror/state": "^6.7.1",
+    "@codemirror/view": "^6.43.8",
+    "@deepseek-ai/cordis-plugin-group": "^1.0.1",
+    "@deepseek-ai/dsh": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-anonymous-user-id": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-atomic-write": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-bash-local": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-brand": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-code-runtime": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-compaction": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-fs": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-invariants": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-llm": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-output-retention": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-sandbox": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-scope": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-session": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-session-projection-cache": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-session-stats": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-session-telemetry": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-session-title-llm": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-shell": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-spill": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-subagent-in-process-driver": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-subprocess": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-timeout": "0.1.5-rc.1",
+    "@deepseek-ai/dsh-workflow": "0.1.5-rc.1",
+    "@earendil-works/pi-ai": "0.86.1",
+    "@fiahfy/icns": "^0.0.7",
+    "@lezer/highlight": "^1.2.3",
+    "@pierre/diffs": "^1.3.5",
+    "@playwright/test": "^1.62.0",
+    "@streamdown/code": "^1.1.1",
+    "@streamdown/math": "^1.0.2",
+    "@streamdown/mermaid": "^1.0.2",
+    "@tailwindcss/vite": "^4.3.3",
+    "@tiptap/core": "^3.29.2",
+    "@tiptap/pm": "^3.29.2",
+    "@tiptap/react": "^3.29.2",
+    "@tiptap/starter-kit": "^3.29.2",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-web-links": "^0.12.0",
+    "@xterm/xterm": "^6.0.0",
+    "ai": "^7.0.48",
+    "app-builder-bin": "^5.0.0-alpha.12",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "cmdk": "^1.1.1",
+    "dsh-bill": "^0.14.0",
+    "dsh-tool-pwsh-persistent": "file:packages/dsh-tool-pwsh-persistent",
+    "electron": "^43.4.0",
+    "electron-builder": "^26.8.1",
+    "electron-vite": "^4.0.0",
+    "eslint": "^10.6.0",
+    "html-to-image": "^1.11.13",
+    "jotai": "^2.20.2",
+    "katex": "^0.17.0",
+    "lucide-react": "^1.17.0",
+    "mermaid": "^11.15.0",
+    "motion": "^13.0.0",
+    "png-to-ico": "^3.0.1",
+    "qrcode": "^1.5.4",
+    "radix-ui": "^1.6.7",
+    "react": "^19.0.0",
+    "react-day-picker": "^10.0.1",
+    "react-dom": "^19.0.0",
+    "react-resizable-panels": "^4.12.2",
+    "recharts": "^3.8.0",
+    "rehype-katex": "^7.0.1",
+    "remark-breaks": "^4.0.0",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
+    "remove-markdown": "^0.6.4",
+    "shiki": "^4.4.3",
+    "sonner": "^2.0.7",
+    "streamdown": "^2.5.0",
+    "tailwind-merge": "^3.6.0",
+    "tailwindcss": "^4.3.3",
+    "tw-animate-css": "^1.4.0",
+    "typescript": "^5.9.0",
+    "vite": "^7.3.5",
+    "vitepress": "^1.6.4"
+  }
+}

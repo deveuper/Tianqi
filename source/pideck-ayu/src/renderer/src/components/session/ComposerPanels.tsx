@@ -1,0 +1,330 @@
+import { AlertTriangle, ChevronDown, ChevronUp, ListOrdered, LoaderCircle, Pencil, Split, Square, X, XCircle } from "lucide-react";
+import { workspaceIcons } from "../app/workspaceIcons";
+import { useId, type RefObject } from "react";
+import { useAtomValue, useStore } from "jotai";
+import type { ImageContent } from "../../../../shared/types";
+import { replaceExpandedRefBlocksWithLabels } from "./composer/quoteChip";
+import type { QueuedPromptMoveOffset, QueuedPromptSnapshot } from "../../utils/queuedPromptQueue";
+import { resolveComposerSendButtonState } from "../../utils/composerSendButton";
+import { buildAskContextBlock } from "../../utils/askPanelContext";
+import { canChangeQueuedPromptBehavior, canDiscardQueuedPrompt, canRetractQueuedPromptToInput, discardControlHint, queuedPromptMoveNeighbor, retractControlHint } from "../../utils/queuedPromptQueue";
+import { t } from "../../i18n";
+import { Button } from "../ui-shadcn/button";
+import { sessionRecordByIdAtomFamily } from "../../atoms";
+import { sessionRuntimeBySessionIdAtomFamily } from "../../atoms/session-selectors";
+import { useAskPanel } from "../../hooks/useAskPanel";
+import { sessionMessageCacheBySessionIdAtomFamily } from "../../atoms/session-atoms";
+import { isSessionRuntimeBusy } from "../../hooks/useSessionTimelineController";
+import { ExtensionWidgetCard } from "./ComposerParts";
+import { ComposerWidgetFrame, useComposerWidgetCollapsed } from "./ComposerWidgetLayout";
+import { renderComposerImageReferences } from "../../utils/composerImageReferences";
+import { MOA_STATE_WIDGET, parseMoaRunSnapshot } from "../../../../shared/moaRunState";
+
+const { Send: ArrowUp, Clock } = workspaceIcons;
+
+export { ComposerAttachmentBar } from "./ComposerAttachmentBar";
+
+export function ExtensionWidgetPanel(props: {
+	widgets?: Record<string, string[]>;
+	sessionId?: string;
+	/** @deprecated A8 compatibility for the pre-leaf App call site. */
+	sessionKey?: string;
+	dismissedKeys: string[];
+	collapsed: boolean;
+	onDismiss: (widgetKey: string) => void;
+}) {
+	const sessionId = props.sessionId ?? props.sessionKey;
+	if (!sessionId || !props.widgets || !Object.keys(props.widgets).length) return null;
+	const hasMoaView = !!parseMoaRunSnapshot(props.widgets[MOA_STATE_WIDGET]);
+	return (
+		<div className="extension-widgets-container w-full">
+			{!props.collapsed &&
+				Object.entries(props.widgets)
+					.filter(([widgetKey]) => widgetKey !== "piagent-app-snapshot-status")
+					.filter(([widgetKey]) => widgetKey !== MOA_STATE_WIDGET && !(hasMoaView && widgetKey === "piagent-moa-workflow"))
+					.filter(([widgetKey]) => !props.dismissedKeys.includes(widgetKey))
+					.map(([widgetKey, lines]) => <ExtensionWidgetCard key={widgetKey} widgetKey={widgetKey} lines={lines} sessionIdOrPath={sessionId} onClose={() => props.onDismiss(widgetKey)} />)}
+		</div>
+	);
+}
+
+function QueueStatusGlyph(props: { status: QueuedPromptSnapshot["status"] }) {
+	const status = props.status ?? "pending";
+	if (status === "sending") {
+		return <LoaderCircle size={14} strokeWidth={2} className="shrink-0 animate-pideck-spin text-text-secondary" aria-hidden="true" />;
+	}
+	if (status === "failed") {
+		return <XCircle size={14} strokeWidth={2} className="shrink-0 text-[var(--color-danger)]" aria-hidden="true" />;
+	}
+	if (status === "unknown") {
+		return <AlertTriangle size={14} strokeWidth={2} className="shrink-0 text-[var(--color-warning)]" aria-hidden="true" />;
+	}
+	return <Clock size={14} strokeWidth={2} className="shrink-0 text-text-tertiary" aria-hidden="true" />;
+}
+
+function QueuedPromptRow(props: {
+	prompt: QueuedPromptSnapshot;
+	index: number;
+	showQueueGlyph: boolean;
+	sessionId: string;
+	agentBusy: boolean;
+	onRetract: (sessionId: string, prompt: QueuedPromptSnapshot) => void;
+	onDiscard: (sessionId: string, promptId: string) => void;
+	onChangeBehavior: (sessionId: string, promptId: string, behavior: "steer" | "followUp") => void;
+	onMove: (sessionId: string, promptId: string, expectedNeighborId: string, offset: QueuedPromptMoveOffset) => void;
+	moveUpNeighborId?: string;
+	moveDownNeighborId?: string;
+	onSendAsk: (prompt: QueuedPromptSnapshot) => void;
+}) {
+	const status = props.prompt.status ?? "pending";
+	// displayText 可能含 quote/session/skill/template 自包含块；纯文本预览只保留其 chip label，
+	// 避免队列面板露出完整模型上下文或 XML 标签。
+	const previewText = replaceExpandedRefBlocksWithLabels(renderComposerImageReferences(props.prompt.displayText.trim(), props.prompt.images ?? [])) || t("app.queuedImageMessage");
+	const retractHint = retractControlHint(status);
+	const discardHint = discardControlHint(status);
+	const canChangeBehavior = canChangeQueuedPromptBehavior(status);
+	const isSteer = props.prompt.behavior === "steer";
+	const isFollowUp = props.prompt.behavior === "followUp" || props.prompt.behavior === "direct";
+	// 并行问询只投递纯文本，带图的排队项不能误丢附件。
+	const canAsk = canChangeBehavior && Boolean((props.prompt.message || props.prompt.displayText).trim()) && !props.prompt.images?.length;
+	const retractTitle = [t("app.retractToInput"), !retractHint.disabled ? "" : retractHint.reason === "unknown" ? t("app.queuedRetractDisabledUnknown") : t("app.queuedRetractDisabledSending")].filter(Boolean).join("\n");
+	const discardTitle = discardHint.disabled ? [t("app.retractDiscard"), t("app.queuedDiscardDisabledSending")].filter(Boolean).join("\n") : t("app.retractDiscard");
+	const steerTitle = canChangeBehavior ? (props.agentBusy ? t("app.sendSteerTitle") : t("app.queuedSteerUnavailable")) : t("app.queuedBehaviorLocked");
+	const followUpTitle = canChangeBehavior ? t("app.sendFollowUpTitle") : t("app.queuedBehaviorLocked");
+	const askTitle = !canChangeBehavior ? t("app.queuedBehaviorLocked") : props.prompt.images?.length ? t("app.queuedAskUnsupported") : t("app.sendAskTitle");
+	const rowTitle = [t("app.queuedOrder", { n: props.index + 1 }), isSteer ? t("app.sendSteerTitle") : t("app.sendFollowUpTitle"), previewText, props.prompt.error, status === "unknown" ? t("app.queuedUnknown") : ""].filter(Boolean).join("\n");
+	const actionClass = "size-7 rounded-full text-text-tertiary hover:bg-muted/70 hover:text-foreground";
+	const move = (offset: QueuedPromptMoveOffset) => {
+		const neighborId = offset < 0 ? props.moveUpNeighborId : props.moveDownNeighborId;
+		if (neighborId) props.onMove(props.sessionId, props.prompt.id, neighborId, offset);
+	};
+
+	return (
+		<li className={`queued-row flex h-9 min-h-9 shrink-0 items-center gap-2.5 border-transparent px-3 transition-[border-color,background-color] duration-100 ${status} queued-behavior-${props.prompt.behavior}`} title={rowTitle}>
+			{!props.showQueueGlyph && (
+				<span className="w-4 shrink-0 text-right text-xs font-medium tabular-nums text-text-secondary" aria-hidden="true">
+					{props.index + 1}
+				</span>
+			)}
+			{props.showQueueGlyph ? <ListOrdered size={14} aria-hidden="true" className="shrink-0 text-text-tertiary" /> : <QueueStatusGlyph status={status} />}
+			<span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-text-secondary">{previewText}</span>
+			{props.prompt.images?.length ? <span className="shrink-0 font-mono text-micro leading-none text-text-tertiary">{t("app.queuedImageCount", { count: String(props.prompt.images.length) })}</span> : null}
+			{status === "sending" ? (
+				<span className="shrink-0 font-mono text-micro leading-none text-text-tertiary">{t("app.queuedSending")}</span>
+			) : status === "failed" ? (
+				<span className="shrink-0 font-mono text-micro leading-none text-[var(--color-danger)]">{t("app.queuedFailed")}</span>
+			) : status === "unknown" ? (
+				<span className="shrink-0 font-mono text-micro leading-none text-[var(--color-warning)]">{t("app.queuedUnknownShort")}</span>
+			) : (
+				<span className="shrink-0 font-mono text-micro leading-none text-text-tertiary">{isSteer ? t("app.queuedBehaviorSteerShort") : t("app.queuedBehaviorFollowUpShort")}</span>
+			)}
+			<div className="inline-flex shrink-0 items-center gap-0.5">
+				{!props.showQueueGlyph && (
+					<>
+						<Button type="button" variant="ghost" size="icon-xs" className="text-text-secondary" aria-label={t("app.queuedMoveUp")} title={t("app.queuedMoveUp")} disabled={!props.moveUpNeighborId} onClick={() => move(-1)}>
+							<ChevronUp size={15} aria-hidden="true" />
+						</Button>
+						<Button type="button" variant="ghost" size="icon-xs" className="text-text-secondary" aria-label={t("app.queuedMoveDown")} title={t("app.queuedMoveDown")} disabled={!props.moveDownNeighborId} onClick={() => move(1)}>
+							<ChevronDown size={15} aria-hidden="true" />
+						</Button>
+					</>
+				)}
+				<Button variant="ghost" size="icon-xs" className={`${actionClass}${isSteer ? " text-foreground" : ""}`} aria-label={t("app.sendSteerTitle")} title={steerTitle} disabled={!canChangeBehavior || !props.agentBusy} onClick={() => props.onChangeBehavior(props.sessionId, props.prompt.id, "steer")}>
+					<ArrowUp size={14} strokeWidth={2} aria-hidden="true" />
+				</Button>
+				<Button variant="ghost" size="icon-xs" className={`${actionClass}${isFollowUp ? " text-foreground" : ""}`} aria-label={t("app.sendFollowUpTitle")} title={followUpTitle} disabled={!canChangeBehavior} onClick={() => props.onChangeBehavior(props.sessionId, props.prompt.id, "followUp")}>
+					<ListOrdered size={14} strokeWidth={2} aria-hidden="true" />
+				</Button>
+				<Button variant="ghost" size="icon-xs" className={actionClass} aria-label={t("app.sendAskTitle")} title={askTitle} disabled={!canAsk} onClick={() => props.onSendAsk(props.prompt)}>
+					<Split size={14} strokeWidth={2} aria-hidden="true" />
+				</Button>
+				<Button
+					variant="ghost"
+					size="icon-xs"
+					className="size-7 rounded-full text-text-tertiary hover:bg-[color:color-mix(in_srgb,var(--color-accent)_10%,transparent)] hover:text-[color:var(--color-accent)]"
+					aria-label={t("app.retractToInput")}
+					title={retractTitle}
+					disabled={!canRetractQueuedPromptToInput(status)}
+					onClick={() => props.onRetract(props.sessionId, props.prompt)}
+				>
+					<Pencil size={14} strokeWidth={2} aria-hidden="true" />
+				</Button>
+				<Button
+					variant="ghost"
+					size="icon-xs"
+					className="size-7 rounded-full text-text-tertiary hover:bg-[var(--color-danger-soft)] hover:text-[var(--color-danger)]"
+					aria-label={t("app.retractDiscard")}
+					title={discardTitle}
+					disabled={!canDiscardQueuedPrompt(status)}
+					onClick={() => props.onDiscard(props.sessionId, props.prompt.id)}
+				>
+					<X size={14} strokeWidth={2} aria-hidden="true" />
+				</Button>
+			</div>
+		</li>
+	);
+}
+
+/**
+ * composer 上方的排队消息卡（移植自 dsh-web QueueDock 的独立卡形态）。
+ * 与 todo / goal 同列同宽：1 条直接一行；多条默认折叠计数头，展开后 180px 内滚动。
+ * 行内操作：调整发送顺序、投递方式、并行发送，以及撤回进输入框或丢弃。
+ */
+export function QueuedPromptPanel(props: {
+	trackRef: RefObject<HTMLElement | null>;
+	sessionId?: string;
+	prompts: QueuedPromptSnapshot[];
+	/** @deprecated 独立卡展示全部排队项并由 180px 列表滚动；保留以免调用点同步炸掉。 */
+	visiblePrompts: QueuedPromptSnapshot[];
+	onRetract: (sessionId: string, prompt: QueuedPromptSnapshot) => void;
+	onDiscard: (sessionId: string, promptId: string) => void;
+	onChangeBehavior: (sessionId: string, promptId: string, behavior: "steer" | "followUp") => void;
+	onMove: (sessionId: string, promptId: string, expectedNeighborId: string, offset: QueuedPromptMoveOffset) => void;
+}) {
+	const listId = useId();
+	const sessionId = props.sessionId;
+	const { collapsed, toggleCollapsed } = useComposerWidgetCollapsed(`queue:${sessionId ?? "unbound"}`, true);
+	const runtime = useAtomValue(sessionRuntimeBySessionIdAtomFamily(sessionId ?? ""));
+	const sessionRecord = useAtomValue(sessionRecordByIdAtomFamily(sessionId ?? ""));
+	const askPanel = useAskPanel();
+	const store = useStore();
+	const agentBusy = isSessionRuntimeBusy(runtime?.status, runtime?.state);
+	if (!sessionId || !props.prompts.length) return null;
+
+	const multiple = props.prompts.length > 1;
+	const listVisible = !multiple || !collapsed;
+
+	const sendAsk = (prompt: QueuedPromptSnapshot) => {
+		const projectId = sessionRecord?.projectId;
+		const text = prompt.message.trim() || prompt.displayText.trim();
+		if (!projectId || !text) return;
+		// 上下文继承：把发起排队的主会话最近对话（纯函数生成，见 askPanelContext.ts）
+		// 随并行问询一并带上（经 agentMessage 注入，只有模型可见），让独立会话
+		// 能回答需要主会话前因后果的问题（对齐 pi-btw 的 side thread 上下文继承）。
+		const mainMessages = store.get(sessionMessageCacheBySessionIdAtomFamily(sessionId))?.messages ?? [];
+		const context = buildAskContextBlock(mainMessages, {
+			title: t("askPanel.contextTitle"),
+			userLabel: t("askPanel.contextUser"),
+			assistantLabel: t("askPanel.contextAssistant"),
+		});
+		// 并行是立刻开独立会话，不再占着当前会话队列；成功后再从排队区拿掉。
+		void askPanel
+			.sendToAsk(projectId, text, {
+				// 携带主会话上下文：并行会话能理解前因后果（null 表示无上下文可带，自动跳过）
+				...(context ? { context } : {}),
+				// 记录来源主会话：详情浮层「插入主会话 composer」时把回答送回这个会话
+				originSessionId: sessionId,
+			})
+			.then((ok) => {
+				if (ok) props.onDiscard(sessionId, prompt.id);
+			});
+	};
+
+	return (
+		<ComposerWidgetFrame ref={props.trackRef} className="queued-track" data-testid="session-queue-strip" aria-label={t("app.queuedMessagesLabel")}>
+			{multiple ? (
+				<button type="button" className="flex h-9 w-full items-center gap-2.5 px-3 text-left" aria-controls={listId} aria-expanded={listVisible} onClick={toggleCollapsed}>
+					<ListOrdered size={14} aria-hidden="true" className="shrink-0 text-text-tertiary" />
+					<span className="min-w-0 flex-1 truncate text-[13px] font-medium leading-6 text-foreground">{t("sessionQueue.count", { n: props.prompts.length })}</span>
+					<span className="shrink-0 text-text-tertiary" aria-hidden="true">
+						{listVisible ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+					</span>
+				</button>
+			) : null}
+			{listVisible ? (
+				<ol id={listId} className={multiple ? "mb-1 flex max-h-[180px] flex-col overflow-y-auto overscroll-contain [contain:layout_paint]" : "flex flex-col"}>
+					{props.prompts.map((prompt, index) => (
+						<QueuedPromptRow
+							key={prompt.id}
+							prompt={prompt}
+							index={index}
+							showQueueGlyph={!multiple}
+							sessionId={sessionId}
+							agentBusy={agentBusy}
+							onRetract={props.onRetract}
+							onDiscard={props.onDiscard}
+							onChangeBehavior={props.onChangeBehavior}
+							onMove={props.onMove}
+							moveUpNeighborId={queuedPromptMoveNeighbor(props.prompts, index, -1)}
+							moveDownNeighborId={queuedPromptMoveNeighbor(props.prompts, index, 1)}
+							onSendAsk={sendAsk}
+						/>
+					))}
+				</ol>
+			) : null}
+		</ComposerWidgetFrame>
+	);
+}
+
+export function SessionDeliveryNotice(props: { status: "unknown" | "idle" | "activating" | "sending" | "error"; message?: string; images?: ImageContent[]; error?: string; onAcknowledge: () => void }) {
+	if (props.status !== "unknown") return null;
+	// unknownSnapshot.message 是发送期展开后的文本；提示条只保留各类引用的 label，
+	// 避免暴露 XML 块及其长上下文。
+	const preview = replaceExpandedRefBlocksWithLabels(props.message?.trim() ?? "") || (props.images?.length ? t("app.queuedImageMessage") : "");
+	return (
+		<div className="session-delivery-notice" role="status">
+			<div className="session-delivery-notice-copy">
+				<strong>{t("app.queuedUnknownShort")}</strong>
+				{preview ? <span title={preview}>{preview}</span> : null}
+				<small>{t("app.queuedUnknown")}</small>
+				{props.error ? <small>{props.error}</small> : null}
+			</div>
+			<Button variant="secondary" size="sm" onClick={props.onAcknowledge}>
+				{t("common.confirm")}
+			</Button>
+		</div>
+	);
+}
+
+export function ComposerSendControls(props: {
+	isAgentBusy: boolean;
+	isAgentStarting: boolean;
+	/** 输入框是否有内容（文本/附件/粘贴文件）：忙碌但有内容时圆钮仍是发送。 */
+	hasContent: boolean;
+	canSend: boolean;
+	/** 生图进行中：发送按钮显示转圈并禁用（与 busy 区分，不显示停止按钮） */
+	isGeneratingImage?: boolean;
+	/** Pending extension work must remain cancellable while the user types. */
+	hasBackgroundTask?: boolean;
+	onSend: (behavior?: "steer" | "followUp") => void;
+	onStop: () => void;
+}) {
+	// 主题色圆钮（随外观主题主色：经典=近黑、森系绿=鼠尾草绿）。
+	// Explicit interjection overrides the queue preference; Enter keeps that preference.
+	const canStop = props.isAgentBusy || props.isAgentStarting || props.hasBackgroundTask;
+	const interject = props.isAgentBusy && props.hasContent && !props.isGeneratingImage;
+	const primaryStops =
+		resolveComposerSendButtonState({
+			isAgentBusy: Boolean(canStop),
+			hasContent: props.hasContent,
+			isGeneratingImage: props.isGeneratingImage,
+		}) === "stop";
+	const label = primaryStops ? t("app.stop") : interject ? t("app.interject") : t("app.send");
+	const disabled = primaryStops ? false : props.isAgentStarting || props.isGeneratingImage || !props.canSend;
+	return (
+		<div className="composer-send-controls flex items-center gap-1.5">
+			{interject && (
+				<Button type="button" variant="ghost" size="icon-sm" className="size-8 rounded-full" aria-label={t("app.sendFollowUpTitle")} title={t("app.sendFollowUpTitle")} disabled={disabled} onClick={() => props.onSend("followUp")}>
+					<ListOrdered size={16} aria-hidden="true" />
+				</Button>
+			)}
+			{canStop && !primaryStops && (
+				<Button variant="ghost" size="icon-sm" className="size-8 rounded-full" aria-label={t("app.stop")} title={t("app.stop")} onClick={props.onStop} data-testid="composer-task-stop">
+					<Square size={13} strokeWidth={0} fill="currentColor" aria-hidden="true" />
+				</Button>
+			)}
+			<Button
+				variant="default"
+				size="icon-sm"
+				className={`composer-send-primary h-8 rounded-full bg-[var(--color-accent)] text-[var(--color-text-inverse)] shadow-none hover:bg-[color:color-mix(in_srgb,var(--color-accent)_88%,black)] disabled:opacity-40 ${interject ? "w-auto gap-1 px-2.5 text-xs" : "w-8"}`}
+				aria-label={label}
+				title={interject ? t("app.interjectHint") : label}
+				disabled={disabled}
+				onClick={primaryStops ? props.onStop : () => props.onSend(interject ? "steer" : undefined)}
+			>
+				{props.isGeneratingImage ? <LoaderCircle size={15} strokeWidth={2.4} className="animate-pideck-spin" aria-hidden="true" /> : primaryStops ? <Square size={13} strokeWidth={0} fill="currentColor" aria-hidden="true" /> : <ArrowUp size={15} strokeWidth={2.4} aria-hidden="true" />}
+				{interject && <span>{t("app.interject")}</span>}
+			</Button>
+		</div>
+	);
+}

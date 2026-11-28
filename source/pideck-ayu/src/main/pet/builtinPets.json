@@ -1,0 +1,105 @@
+[
+	{
+		"id": "clawd",
+		"displayName": "Clawd",
+		"description": "A tiny pixel Clawd companion made from your sticker GIFs.",
+		"dir": "clawd-3",
+		"file": "spritesheet.webp"
+	},
+	{
+		"id": "twemoji-cat",
+		"displayName": "小猫",
+		"description": "圆滚滚的小猫，跟随 Pi 的工作状态变化。",
+		"dir": "twemoji-cat",
+		"file": "spritesheet.webp",
+		"assetCode": "1f431"
+	},
+	{
+		"id": "twemoji-dog",
+		"displayName": "小狗",
+		"description": "活泼的小狗，跟随 Pi 的工作状态变化。",
+		"dir": "twemoji-dog",
+		"file": "spritesheet.webp",
+		"assetCode": "1f436"
+	},
+	{
+		"id": "twemoji-fox",
+		"displayName": "小狐狸",
+		"description": "机灵的小狐狸，跟随 Pi 的工作状态变化。",
+		"dir": "twemoji-fox",
+		"file": "spritesheet.webp",
+		"assetCode": "1f98a"
+	},
+	{
+		"id": "twemoji-rabbit",
+		"displayName": "兔兔",
+		"description": "软萌的小兔子，跟随 Pi 的工作状态变化。",
+		"dir": "twemoji-rabbit",
+		"file": "spritesheet.webp",
+		"assetCode": "1f430"
+	},
+	{
+		"id": "twemoji-bear",
+		"displayName": "小熊",
+		"description": "憨厚的小熊，跟随 Pi 的工作状态变化。",
+		"dir": "twemoji-bear",
+		"file": "spritesheet.webp",
+		"assetCode": "1f43b"
+	},
+	{
+		"id": "twemoji-panda",
+		"displayName": "熊猫",
+		"description": "悠闲的熊猫，跟随 Pi 的工作状态变化。",
+		"dir": "twemoji-panda",
+		"file": "spritesheet.webp",
+		"assetCode": "1f43c"
+	},
+	{
+		"id": "twemoji-penguin",
+		"displayName": "企鹅",
+		"description": "摇摇摆摆的小企鹅，跟随 Pi 的工作状态变化。",
+		"dir": "twemoji-penguin",
+		"file": "spritesheet.webp",
+		"assetCode": "1f427"
+	},
+	{
+		"id": "twemoji-dragon",
+		"displayName": "小龙",
+		"description": "精神十足的小龙，跟随 Pi 的工作状态变化。",
+		"dir": "twemoji-dragon",
+		"file": "spritesheet.webp",
+		"assetCode": "1f409"
+	},
+	{
+		"id": "twemoji-octopus",
+		"displayName": "章鱼",
+		"description": "好奇的小章鱼，跟随 Pi 的工作状态变化。",
+		"dir": "twemoji-octopus",
+		"file": "spritesheet.webp",
+		"assetCode": "1f419"
+	},
+	{
+		"id": "twemoji-otter",
+		"displayName": "水獭",
+		"description": "爱玩的小水獭，跟随 Pi 的工作状态变化。",
+		"dir": "twemoji-otter",
+		"file": "spritesheet.webp",
+		"assetCode": "1f9a6"
+	},
+	{
+		"id": "twemoji-unicorn",
+		"displayName": "独角兽",
+		"description": "闪闪发光的独角兽，跟随 Pi 的工作状态变化。",
+		"dir": "twemoji-unicorn",
+		"file": "spritesheet.webp",
+		"assetCode": "1f984"
+	},
+	{
+		"id": "twemoji-robot",
+		"displayName": "机器人",
+		"description": "友好的小机器人，跟随 Pi 的工作状态变化。",
+		"dir": "twemoji-robot",
+		"file": "spritesheet.webp",
+		"assetCode": "1f916"
+	}
+]

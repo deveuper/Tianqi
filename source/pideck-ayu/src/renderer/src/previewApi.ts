@@ -1,0 +1,1802 @@
+import type { PiDesktopApi } from "../../preload";
+import { createDefaultExternalEditorSettings, createDefaultSecurityConfig, createDefaultSoundAlertSettings, DEFAULT_PET_SCALE } from "../../shared/types";
+import { normalizeMoaPreferences } from "../../shared/moaPreferences";
+import { applyMoaSave, defaultMoaLibrary, resolveMoaPreferences } from "../../shared/moaTemplates";
+import { SESSION_TAB_MAX_WIDTH_DEFAULT } from "../../shared/sessionTabWidth";
+import type { AppSettings, FileTreeNode, Project, SessionRecord, SessionSummary, TerminalDataEvent, TerminalExitEvent, TerminalTab } from "../../shared/types";
+import type { ResourceImportKind } from "../../shared/types/resourceImport";
+import type { LocalModelsApi } from "../../shared/types/localModels";
+import { t } from "./i18n";
+
+const now = Date.now();
+
+/** 快捷消息预览夹具：预览/截图需要一个非空弹框；真实数据在 userData/quick-messages.json。 */
+const PREVIEW_QUICK_MESSAGES: readonly string[] = ["继续", "提交", "推送", "提交推送"];
+
+const projects: Project[] = [
+	{
+		id: "builtin-chat",
+		name: "Chat",
+		path: "C:/Users/14012/AppData/Roaming/pi-desktop/chat-workspace",
+		lastOpenedAt: now,
+		pinned: true,
+		sortOrder: -1,
+		kind: "chat",
+	},
+	{
+		id: "preview-project",
+		name: "preview-project",
+		path: "C:/Users/14012/preview-project",
+		lastOpenedAt: now,
+		sortOrder: 0,
+	},
+];
+
+const files: FileTreeNode[] = [
+	{
+		name: "src",
+		path: "C:/Users/14012/preview-project/src",
+		relativePath: "src",
+		type: "directory",
+		children: [
+			{
+				name: "App.tsx",
+				path: "C:/Users/14012/preview-project/src/App.tsx",
+				relativePath: "src/App.tsx",
+				type: "file",
+			},
+		],
+	},
+	{
+		name: "README.md",
+		path: "C:/Users/14012/preview-project/README.md",
+		relativePath: "README.md",
+		type: "file",
+	},
+];
+
+function findPreviewDirectory(nodes: FileTreeNode[], directory: string): FileTreeNode | undefined {
+	for (const node of nodes) {
+		if (node.type === "directory" && node.path === directory) return node;
+		if (node.children) {
+			const nested = findPreviewDirectory(node.children, directory);
+			if (nested) return nested;
+		}
+	}
+	return undefined;
+}
+
+function getSessions(): SessionSummary[] {
+	return [
+		{
+			id: "s1",
+			filePath: "preview.jsonl",
+			projectPath: projects[0].path,
+			name: t("preview.sessionName"),
+			preview: t("preview.sessionPreview"),
+			updatedAt: now,
+			messageCount: 3,
+		},
+	];
+}
+
+const terminalTabs: TerminalTab[] = [];
+const terminalDataListeners = new Set<(payload: TerminalDataEvent) => void>();
+const terminalExitListeners = new Set<(payload: TerminalExitEvent) => void>();
+
+let previewSettings: AppSettings = {
+	useNativeTitleBar: true,
+	showNativeMenu: false,
+	sendShortcut: "enter-send",
+	defaultAgentBackend: "pi",
+	theme: "system",
+	themeScheduleLightStart: "07:00",
+	themeScheduleDarkStart: "19:00",
+	accent: "default",
+	themeSkin: "classic-green",
+	customThemeOverrides: {},
+	backgroundImage: "",
+	backgroundImageOpacity: 0.8,
+	language: "system",
+	startupWindowMode: "last",
+	piEnvironmentChecked: true,
+	/** 扩展禁用白名单：与 SettingsStore 默认一致，预览壳不启用白名单 */
+	/** 扩展禁用白名单：与 SettingsStore 默认一致，预览壳不启用白名单 */
+	disabledExtensions: [],
+	disableExtensionWhitelist: false,
+	/** 技能禁用列表：与 SettingsStore 默认一致，预览壳不启用技能白名单 */
+	disabledSkills: [],
+	/** 提示词模板禁用列表：与 SettingsStore 默认一致，预览壳不启用模板白名单 */
+	disabledPrompts: [],
+	sessionTabOpenMode: "preview", // 与 SettingsStore 默认一致：忙碌时发送默认「插入当前回合」
+	busySendDelivery: "steer",
+	// 遗留字段：快捷消息已改存独立配置文件（预览模式没有真实文件，见下方 quickMessages 预览桩）
+	quickMessages: [],
+	enableGitManagement: true,
+	gitCommitMessagePrompt: "",
+	gitCommitMessageProvider: "",
+	gitCommitMessageModel: "",
+	gitExecutablePath: "",
+	dshRunnerNodePath: "",
+	closeToTray: true,
+	singleInstance: true,
+	enableNotifications: true,
+	// 与主进程 SettingsStore 默认一致：标题生成默认关闭，避免预览壳与真实设置产生分歧
+	autoSessionTitle: false,
+	// Ask 提问系统通知默认关闭：与主进程 SettingsStore 默认一致
+	askNotificationEnabled: false,
+	// 人文关怀提醒开关：与主进程 SettingsStore 默认值保持一致（预览 mock 需覆盖 AppSettings 全部必填字段）
+	agentCountReminderEnabled: true,
+	// 公告通知开关：与主进程 SettingsStore 默认一致（预览 mock 需覆盖 AppSettings 全部必填字段）
+	announcementNotificationEnabled: true,
+	// showThinking 由 pi agent 的 hideThinkingBlock 控制，运行时从主进程加载
+	showThinking: true,
+	// 流式对话行为：与主进程 SettingsStore 默认一致（预览窗口保持相同观感）
+	expandInterimDuringStream: true,
+	collapsePrevRunsOnNewTurn: true,
+	followStreamingOutput: true,
+	showDevTools: false,
+	developerDiagnostics: false,
+	electronChromiumSandbox: false,
+	piProxyEnabled: false,
+	piProxyUrl: "http://127.0.0.1:7890",
+	piProxyBypass: "localhost,127.0.0.1,::1",
+	piProxyProviders: [],
+	piProxyModels: [],
+	desktopProxyEnabled: false,
+	desktopProxyUrl: "http://127.0.0.1:7890",
+	desktopProxyBypass: "localhost,127.0.0.1,::1",
+	customPiPath: "",
+	wslEnabled: false,
+	wslDistro: "Ubuntu",
+	wslUser: "root",
+	telemetryEnabled: true,
+	webServiceEnabled: false,
+	webServiceHost: "127.0.0.1",
+	webServicePort: 8765,
+	rpcTimeout: 600_000,
+	linkOpenMode: "external",
+	workspaceContentOpenMode: "split",
+	contentMaxWidth: 1800,
+	chatContentWidthPct: 80,
+	sessionTabMaxWidth: SESSION_TAB_MAX_WIDTH_DEFAULT,
+	maxEditorFileSizeMB: 5,
+	externalEditors: createDefaultExternalEditorSettings(),
+
+	// 桌面宠物默认关闭
+	petEnabled: false,
+	petId: "clawd",
+	petAlwaysOnTop: true,
+	petScale: DEFAULT_PET_SCALE,
+	petPatrolEnabled: true,
+	petPatrolPauseMin: 5,
+	// 闲置 agent 自动释放（预览模式不真实释放，仅保持设置项可用）
+	idleAgentAutoRelease: true,
+	idleAgentKeepCount: 5,
+	idleAgentTimeoutMin: 60,
+	favoriteModels: [],
+	// 提供商与模型显示开关：与 SettingsStore 默认一致，预览壳默认全显示
+	hiddenProviders: [],
+	hiddenModels: [],
+	hiddenModules: [],
+
+	fontSize: "default",
+	uiFontSize: null,
+	chatFontSize: null,
+	chatLineHeight: "default",
+	inputFontSize: null,
+	zoomFactor: 1,
+	fontFamilyBase: "system",
+	fontFamilyBaseCustom: "",
+	fontFamilyMono: "system-mono",
+	fontFamilyMonoCustom: "",
+	removedBuiltInExtensions: [],
+	// 与主进程 defaultSettings 保持一致（预览壳不真实播放，仅保持设置项形状完整）
+	soundAlert: createDefaultSoundAlertSettings(),
+	imageGenSize: "unset",
+	imageGenWatermark: false,
+	imageGenOutputFormat: "png",
+	autoDownloadUpdates: true,
+	// 与主进程 defaultSettings 保持一致：更新源默认 GitHub 官方，自定义镜像前缀留空
+	updateSource: "github",
+	customUpdateSourceUrl: "",
+	// 与主进程 defaultSettings 保持一致：offline 默认关，让模型目录随启动刷新
+	piRpcOffline: false,
+	piRpcNoExtensions: false,
+	piRpcNoSkills: false,
+};
+
+export function createPreviewApi(): PiDesktopApi {
+	let moaLibrary = defaultMoaLibrary();
+	const noop = (() => () => undefined) as any;
+	const previewImportKinds = new Map<string, ResourceImportKind>();
+	const clipboardStub: PiDesktopApi["clipboard"] = {
+		// preview 模式无真实剪贴板；浏览器下 navigator.clipboard 为异步 API，
+		// 与同步接口不匹配，因此返回空串，右键粘贴菜单静默无操作
+		readText: () => "",
+		readHtml: () => "",
+		readImage: () => "",
+		writeImage: async () => false,
+		writeText: async () => false,
+	};
+	const previewLocalModels: LocalModelsApi = {
+		getState: async () => ({ config: { version: 1, enabled: false, profiles: [] }, runtimes: [] }),
+		setEnabled: async () => { throw new Error(t("localModels.previewUnavailable")); },
+		saveProfile: async () => { throw new Error(t("localModels.previewUnavailable")); },
+		removeProfile: async () => { throw new Error(t("localModels.previewUnavailable")); },
+		discover: async () => [],
+		probe: async (executablePath) => ({ executablePath, flags: [], help: "", error: t("localModels.previewUnavailable") }),
+		start: async (profileId) => ({ profileId, state: "stopped", owned: false, endpoint: "", error: t("localModels.previewUnavailable"), log: "" }),
+		stop: async (profileId) => ({ profileId, state: "stopped", owned: false, endpoint: "", error: t("localModels.previewUnavailable"), log: "" }),
+		cancel: async () => undefined,
+		inspect: async () => ({ reachable: false, models: [], error: t("localModels.previewUnavailable") }),
+		modelAction: async () => ({ reachable: false, models: [], error: t("localModels.previewUnavailable") }),
+		importBat: async () => { throw new Error(t("localModels.previewUnavailable")); },
+		chooseFile: async () => null,
+		readBat: async () => { throw new Error(t("localModels.previewUnavailable")); },
+		getReleases: async () => [],
+		installRuntime: async () => { throw new Error(t("localModels.previewUnavailable")); },
+		rollbackRuntime: async () => { throw new Error(t("localModels.previewUnavailable")); },
+	};
+	const createTerminalTab = async (agentId: string, shell?: string, cwd?: string) => {
+		const shellName = shell ?? "powershell";
+		const displayName = shellName === "git-bash" ? "Git Bash" : shellName === "bash" ? "bash" : shellName === "cmd" ? "cmd" : "PowerShell";
+		const tab: TerminalTab = {
+			id: `preview-terminal-${terminalTabs.length + 1}`,
+			agentId,
+			ownerKey: `agent:${agentId}`,
+			title: `${displayName} ${terminalTabs.length + 1}`,
+			cwd: "C:/Users/14012/preview-project",
+			shell: "powershell",
+			createdAt: Date.now(),
+		};
+		terminalTabs.push(tab);
+		setTimeout(() => {
+			for (const listener of terminalDataListeners) {
+				listener({
+					tabId: tab.id,
+					data: "Windows PowerShell\r\nPS C:\\\\Users\\\\14012\\\\preview-project> ",
+				});
+			}
+		}, 0);
+		return tab;
+	};
+	return {
+		clipboard: clipboardStub,
+		localModels: previewLocalModels,
+		// 资源管理器右键菜单预览桩：预览环境无注册表操作，一律报不支持
+		quickTask: { getState: async () => ({ active: false, requestId: 0 }), onChanged: () => () => undefined, exit: async () => undefined },
+		// 预览模式没有真实 pi 认证宿主；提供与 preload 同形状的安全空实现，
+		// 避免新增认证能力让静态预览整站无法通过类型检查或初始化。
+		piAuth: {
+			listProviders: async () => ({ ok: false as const, errorKind: "sdk-unavailable" as const, error: "Pi auth is unavailable in preview mode." }),
+			login: async ({ providerId }: { providerId: string }) => ({ ok: false, cancelled: false, providerId, errorKind: "sdk-unavailable" as const, error: "Pi auth is unavailable in preview mode." }),
+			answerPrompt: async () => false,
+			cancel: async () => false,
+			logout: async (providerId: string) => ({ ok: false, providerId, error: "Pi auth is unavailable in preview mode." }),
+			onFlowUpdate: () => () => undefined,
+		},
+		shellMenu: {
+			getQuickTaskState: async () => ({ supported: false, registered: false }),
+			setQuickTaskEnabled: async () => ({ supported: false, registered: false }),
+			getState: async () => ({ supported: false, registered: false }),
+			setEnabled: async () => ({ supported: false, registered: false }),
+		},
+		// 进程监控预览桩：返回空快照，仅供预览模式不崩溃
+		system: {
+			getProcessMetrics: async () => ({
+				agents: [],
+				totalAgentBytes: 0,
+				sampledAt: Date.now(),
+			}),
+			stopAgent: async () => undefined,
+			getDiagnosticsSnapshot: async () => ({
+				enabled: false,
+				sampledAt: Date.now(),
+				main: {
+					rssBytes: 0,
+					heapUsedBytes: 0,
+					heapTotalBytes: 0,
+					externalBytes: 0,
+					arrayBuffersBytes: 0,
+				},
+				eventLoopLagMs: 0,
+				eventLoopLagMaxMs: 0,
+				memoryProfilePath: null,
+				timingsPath: null,
+				recentTimings: [],
+			}),
+			openDiagnosticsFolder: async () => undefined,
+			// 环境体检预览桩：返回空报告，仅供预览模式不崩溃
+			healthCheck: async () => ({
+				generatedAt: Date.now(),
+				environment: {
+					appVersion: "preview",
+					platform: "win32",
+					arch: "",
+					osVersion: "",
+					locale: "",
+					timezone: "",
+					electronVersion: "",
+					chromeVersion: "",
+					nodeVersion: "",
+					installMode: "dev",
+					userDataDir: "",
+					logsDir: "",
+					appRssBytes: 0,
+					appHeapUsedBytes: 0,
+					systemTotalMemoryBytes: 0,
+					systemFreeMemoryBytes: 0,
+					dataDirFreeBytes: 0,
+					flags: {
+						wslEnabled: false,
+						wslDistro: "",
+						piProxyEnabled: false,
+						desktopProxyEnabled: false,
+						piProxyConfigured: false,
+						chromiumSandbox: false,
+						developerDiagnostics: false,
+						webServiceEnabled: false,
+						customPiPathConfigured: false,
+					},
+					pi: { installed: false, searchedDirs: [] },
+				},
+				checks: [],
+				logSummary: { total: 0, error: 0, warn: 0, todayError: 0, todayWarn: 0, recent: [] },
+				logFiles: [],
+			}),
+			healthExportReport: async () => ({ ok: true, canceled: false, path: "preview" }),
+			healthExportBundle: async () => ({ ok: true, canceled: false, path: "preview" }),
+		},
+		editors: {
+			list: async () => [],
+			redetect: async () => ({ ...previewSettings }),
+			update: async (_editorId, patch) => {
+				previewSettings = {
+					...previewSettings,
+					externalEditors: {
+						...previewSettings.externalEditors,
+						[_editorId]: {
+							...previewSettings.externalEditors[_editorId],
+							...patch,
+							updatedAt: Date.now(),
+						},
+					},
+				};
+				return { ...previewSettings };
+			},
+			chooseExecutable: async () => null,
+			openProject: async () => undefined,
+		},
+		projects: {
+			listSections: async () => [],
+			saveSection: async () => [],
+			moveToSection: async () => projects,
+			moveSessionToSection: async () => [],
+			listSectionSessions: async () => [],
+			list: async () => projects,
+			add: async () => projects[0],
+			chooseFolder: async () => null,
+			saveEditor: async () => { throw new Error("Desktop project editor is unavailable in preview mode"); },
+			addByPath: async () => projects[0],
+			remove: async () => projects,
+			reorder: async (projectIds) => {
+				projects.sort((a, b) => projectIds.indexOf(a.id) - projectIds.indexOf(b.id));
+				return projects;
+			},
+			rename: async () => projects,
+			onChanged: noop,
+			listRoot: async () => projects,
+			listWorktreeChildren: async () => [],
+			toggleWorktreeEnabled: async () => projects[0],
+			chooseChatPath: async () => null,
+			setChatPath: async () => projects[0],
+			listModels: async () => [],
+			// 预览 iframe 不需要真实模型目录：构造一个恒空报告（无失败原因），
+			// 与真实通道的 ModelListReport 形状保持一致，避免类型分叉。
+			listModelsReport: async () => ({
+				models: [],
+				ok: false,
+				reason: null,
+				version: null,
+				detail: "",
+				source: "none" as const,
+				at: Date.now(),
+			}),
+			getModelSpec: async () => null,
+			onTrustRequest: noop,
+			respondTrustRequest: async () => undefined,
+		},
+		projectResources: {
+			list: async () => ({
+				skills: [],
+				extensions: [],
+				skillLocations: [],
+				overrides: {
+					disabledGlobalExtensions: [],
+					disabledGlobalSkills: [],
+					disabledGlobalPrompts: [],
+				},
+			}),
+			openDirectory: async () => undefined,
+			createSkill: async (input) => ({
+				id: `project-pi:${input.name}`,
+				name: input.name,
+				description: input.description,
+				path: `C:/Users/preview/project/.pi/skills/${input.name}/SKILL.md`,
+				dir: `C:/Users/preview/project/.pi/skills/${input.name}`,
+				sourceId: "project-pi" as const,
+				sourceLabel: ".pi/skills",
+				type: "directory" as const,
+				enabled: true,
+				valid: true,
+				warnings: [],
+			}),
+			deleteSkill: async () => undefined,
+			deleteExtension: async () => undefined,
+			toggleExtension: async () => undefined,
+			toggleInherited: async (input) => ({
+				disabledGlobalExtensions: input.kind === "extension" && !input.enabled ? [input.key] : [],
+				disabledGlobalSkills: input.kind === "skill" && !input.enabled ? [input.key] : [],
+				disabledGlobalPrompts: input.kind === "prompt" && !input.enabled ? [input.key] : [],
+			}),
+			renameSkill: async (_projectId, _skillPath, newName) => ({
+				id: `project-pi:${newName}`,
+				name: newName,
+				description: "",
+				path: `C:/Users/preview/project/.pi/skills/${newName}/SKILL.md`,
+				dir: `C:/Users/preview/project/.pi/skills/${newName}`,
+				sourceId: "project-pi" as const,
+				sourceLabel: ".pi/skills",
+				type: "directory" as const,
+				enabled: true,
+				valid: true,
+				warnings: [],
+			}),
+			toggleSkill: async (_projectId, _skillPath, enabled) => ({
+				id: "project-pi:preview-toggle",
+				name: "preview-skill",
+				description: "",
+				path: "C:/Users/preview/project/.pi/skills/preview-skill/SKILL.md",
+				dir: "C:/Users/preview/project/.pi/skills/preview-skill",
+				sourceId: "project-pi" as const,
+				sourceLabel: ".pi/skills",
+				type: "directory" as const,
+				enabled,
+				valid: true,
+				warnings: [],
+			}),
+			discovery: async () => ({ skills: [], prompts: [], extensions: [] }),
+		},
+		files: {
+			preview: async () => {
+				throw new Error("PREVIEW_UNAVAILABLE_IN_BROWSER");
+			},
+			list: async (_projectId, options) => {
+				if (options?.directory) {
+					const match = findPreviewDirectory(files, options.directory);
+					return match?.children ?? [];
+				}
+				return files;
+			},
+			open: async () => undefined,
+			// 预览模式无主进程：文件搜索按空结果处理，搜索入口可用但不返回内容
+			search: async () => [],
+			showInFolder: async () => undefined,
+			// 预览模式无主进程：不检测文件管理器（打开方式下拉不显示该入口）
+			detectFileManager: async () => null,
+			openFileManager: async () => undefined,
+			readContent: async () => "",
+			// 预览模式无法 stat 真实磁盘：返回空数组，校验方按「未知」处理维持链接现状
+			pathsExist: async () => [],
+			// 预览模式无主进程：按「不存在」处理，链接点击走「路径不存在」提示
+			stat: async () => ({ exists: false, isDirectory: false }),
+			readBase64: async () => "",
+			create: async () => "/mock/created",
+			writeContent: async () => undefined,
+			delete: async () => undefined,
+			rename: async () => "",
+			copy: async () => [],
+			move: async () => [],
+			getPathForFile: () => "",
+			getClipboardPaths: () => [],
+		},
+		pasteFiles: {
+			// 预览/浏览器模式无主进程：拒绝写盘（调用方会走「按文本粘贴」回退）
+			write: async () => {
+				throw new Error("preview mode: paste file write is not available");
+			},
+			delete: async () => undefined,
+			cleanup: async () => 0,
+			getSize: async () => 0,
+			clearAll: async () => 0,
+		},
+		dialog: {
+			pickFiles: async () => [],
+			pickBackgroundImage: async () => "",
+			removeBackgroundImage: async () => undefined,
+		},
+		sessions: {
+			openWindow: async () => undefined,
+			contextPaths: async () => ({ projectPath: "", logPath: "" }),
+			list: async () => getSessions(),
+			// 预览模式无 DSH host：空预设目录满足接口契约
+			listDshAgentPresets: async () => [],
+			removeDshAgentPreset: async () => {},
+			getDshDefaultModel: async () => undefined,
+			// 预览模式无主进程配置可解析：无启动默认（底栏不预选，不影响其它功能）
+			resolveLaunchDefaults: async () => ({}),
+			getDshSessionPath: async () => undefined,
+			searchDshSessions: async () => [],
+			createDshGoal: async () => undefined,
+			runDshGoalAction: async () => undefined,
+			listDshSubagents: async () => [],
+			readDshSubagentHistory: async () => ({ messages: [], hasMore: false }),
+			listSessionSubagents: async () => [],
+			listSessionFileChanges: async () => [],
+			listSessionTodo: async () => undefined,
+			listDshSkills: async () => [],
+			listDshOrphans: async () => [],
+			listDshForeignSessions: async () => [],
+			importDshForeignSession: async () => {
+				throw new Error("preview mode: DSH session import is not available");
+			},
+			syncDshForeignSessions: async () => ({ imported: 0, skipped: 0 }),
+			listArchivedDshSessions: async () => [],
+			unarchiveDshSession: async () => true,
+			deleteArchivedDshSession: async () => true,
+			listDshDynamicPlugins: async () => [],
+			listDshStaticPlugins: async () => [],
+			uninstallDshUserPlugin: async () => ({ rowRemoved: false, reason: "preview mode" }),
+			installDshPlugin: async () => undefined,
+			runDshPlugin: async () => undefined,
+			stopDshPlugin: async () => undefined,
+			uninstallDshPlugin: async () => undefined,
+			listCatalog: async (projectId, _options?: { scan?: boolean }): Promise<SessionRecord[]> =>
+				getSessions().map((session) => ({
+					id: `preview-record:${session.id}`,
+					projectId,
+					title: session.name || "Preview session",
+					source: session.source || "pi",
+					environment: session.wsl ? "wsl" : "native",
+					filePath: session.filePath,
+					parentSessionPath: session.parentSessionPath,
+					projectPath: session.projectPath,
+					preview: session.preview,
+					messageCount: session.messageCount,
+					status: "active",
+					createdAt: session.updatedAt,
+					updatedAt: session.updatedAt,
+					wsl: session.wsl,
+				})),
+			// 预览模式无后台扫描推送：返回空退订函数满足接口契约
+			onCatalogRefreshed: () => () => undefined,
+			createDraft: async (input): Promise<SessionRecord> => ({
+				id: `preview-draft:${input.projectId}`,
+				projectId: input.projectId,
+				title: input.title || "New session",
+				source: "pi",
+				environment: "native",
+				preview: "",
+				messageCount: 0,
+				status: "draft",
+				model: input.model,
+				thinkingLevel: input.thinkingLevel,
+				createdAt: now,
+				updatedAt: now,
+			}),
+			createAnonymous: async (input) => ({
+				session: {
+					id: `preview-anonymous:${input.projectId}`,
+					projectId: input.projectId,
+					title: input.title || "Anonymous chat",
+					noSession: true,
+					source: "pi",
+					environment: "native",
+					preview: "",
+					messageCount: 0,
+					status: "active",
+					createdAt: now,
+					updatedAt: now,
+				},
+				runtime: {
+					sessionId: `preview-anonymous:${input.projectId}`,
+					agentId: "preview-anonymous-agent",
+					runtimeGeneration: 1,
+					projectId: input.projectId,
+					cwd: projects.find((project) => project.id === input.projectId)?.path || "",
+					status: "idle",
+					createdAt: now,
+					noSession: true,
+				},
+			}),
+			updateRecord: async (sessionId, patch): Promise<SessionRecord> => ({
+				id: sessionId,
+				projectId: projects[0].id,
+				title: patch.title || "Preview session",
+				source: "pi",
+				environment: "native",
+				preview: "",
+				messageCount: 0,
+				status: "draft",
+				model: patch.model ?? undefined,
+				thinkingLevel: patch.thinkingLevel ?? undefined,
+				createdAt: now,
+				updatedAt: now,
+			}),
+			deleteRecord: async () => true,
+			archiveRecord: async () => true,
+			unarchiveRecord: async () => true,
+			listArchived: async () => [],
+			deleteArchivedRecord: async () => true,
+			copyRecord: async (sessionId) => ({
+				cancelled: false,
+				targetSessionId: `${sessionId}:copy`,
+			}),
+			exportRecordHtml: async () => ({ path: "preview-session.html" }),
+			exportRecordMarkdown: async () => ({ canceled: true }),
+			readSavedBranches: async () => ({ branches: [], partial: false }),
+			readRecordMessages: async () => [],
+			readRecordMessagePage: async () => ({ messages: [], total: 0, nextBefore: null }),
+			searchConversationText: async () => ({ hits: [], partial: false }),
+			searchConversationBodies: async () => ({ sessions: [], partial: false }),
+			readConversationSearchContext: async () => null,
+			editCatalogMessage: async () => ({ ok: true as const, value: undefined }),
+			deleteCatalogMessage: async () => ({ ok: true as const, value: undefined }),
+			prepareCatalogResend: async () => ({ ok: true as const, value: { text: "" } }),
+			readProcessEvents: async () => [],
+			readDshSystemPrompt: async () => undefined,
+			readMessageFullText: async () => ({ text: "" }),
+			readReferenceMessages: async () => [
+				{ role: "user", content: "Preview user message", timestamp: Date.now() - 60000 },
+				{ role: "assistant", content: "Preview assistant response", timestamp: Date.now() - 30000 },
+			],
+			sendPrompt: async (input) => ({
+				accepted: true,
+				sessionId: input.sessionId,
+				requestId: input.requestId,
+				agentId: "preview-agent",
+				sessionPath: "C:/Users/preview/.pi/session.jsonl",
+				runtimeGeneration: 1,
+			}),
+			sendUiResponse: async () => undefined,
+			onRuntimeEvent: noop,
+			listRuntimes: async () => [],
+			activateRuntime: async () => ({
+				ok: false,
+				error: { code: "SESSION_NOT_FOUND", debugDetails: "preview runtime activation is disabled" },
+			}),
+			stopRuntime: async (target) => ({ ok: true, value: target }),
+			abortRuntime: async (target) => ({
+				ok: true,
+				value: { target, value: undefined },
+			}),
+			moaControlRuntime: async () => ({ ok: false, error: { code: "SESSION_RUNTIME_UNAVAILABLE", debugDetails: "The browser preview cannot pause or resume a Pi runtime." } }),
+			restartRuntime: async (target) => ({
+				ok: true,
+				value: {
+					previousTarget: target,
+					runtime: {
+						...target,
+						projectId: projects[0].id,
+						cwd: projects[0].path,
+						status: "idle" as const,
+						createdAt: now,
+					},
+					session: {
+						id: target.sessionId,
+						projectId: projects[0].id,
+						title: "Preview session",
+						source: "pi" as const,
+						environment: "native" as const,
+						preview: "",
+						messageCount: 0,
+						status: "active" as const,
+						createdAt: now,
+						updatedAt: now,
+					},
+				},
+			}),
+			compactRuntime: async (target) => ({
+				ok: true,
+				value: { target, value: {} },
+			}),
+			getRuntimeForkMessages: async (target) => ({
+				ok: true,
+				value: { target, value: [] },
+			}),
+			forkRuntimeSession: async (target) => ({
+				ok: true,
+				value: { cancelled: false, text: "", targetSessionId: `${target.sessionId}:fork` },
+			}),
+			listDshModels: async () => [],
+			discoverDshModels: async () => [],
+			listDshProviders: async () => [],
+			getDshStatus: async () => ({
+				started: false,
+				homeDir: "",
+				bootError: null,
+			}),
+			detectDshRunnerNode: async () => ({
+				source: "not-found",
+				executable: "",
+				resolvedPath: "",
+				version: "",
+				error: null,
+				compatible: false,
+				system: null,
+			}),
+			chooseDshRunnerNode: async () => null,
+			installDshRunnerNode: async () => ({ ok: false, error: "unavailable in preview" }),
+			// 预览环境无 DSH 后端：按未安装处理（UI 走安装引导，不裸报错）。
+			getDshRuntimeStatus: async () => ({ state: "notInstalled" as const }),
+			onDshRuntimeStatusChanged: () => () => {},
+			installDshRuntime: async () => ({ ok: false, error: "unavailable in preview" }),
+			importDshRuntimeFile: async () => ({ ok: false, error: "unavailable in preview" }),
+			uninstallDshRuntime: async () => ({ ok: false, error: "unavailable in preview" }),
+			onDshRuntimeInstallProgress: () => () => {},
+			describeDshSettings: async () => ({ writable: false, hasDocument: false, namespaces: [] }),
+			updateDshSettings: async () => undefined,
+			mutateDshSettings: async () => undefined,
+			describeDshCredentials: async () => ({}),
+			setDshCredential: async () => undefined,
+			unsetDshCredential: async () => undefined,
+			readDshCredential: async () => undefined,
+			openDshDocument: async () => undefined,
+			// 预览模式无 host：stop/start 直接返回成功满足接口契约（UI 不渲染错误）。
+			stopDshHost: async () => true,
+			startDshHost: async () => true,
+			restartDshHost: async () => true,
+			setFocusedSession: async () => undefined,
+			getRuntimeState: async (target) => ({
+				ok: true,
+				value: { target, value: {} },
+			}),
+			listRuntimeCommands: async (target) => ({
+				ok: true,
+				value: { target, value: [] },
+			}),
+			listRuntimeModels: async (target) => ({
+				ok: true,
+				value: { target, value: [] },
+			}),
+			listRuntimeThinkingLevels: async (target) => ({
+				ok: true,
+				value: { target, value: undefined },
+			}),
+			exportRuntimeHtml: async (target) => ({
+				ok: true,
+				value: { target, value: { path: "preview-session.html" } },
+			}),
+			editRuntimeMessage: async (target) => ({
+				ok: true,
+				value: { target, value: undefined },
+			}),
+			deleteRuntimeMessage: async (target) => ({
+				ok: true,
+				value: { target, value: undefined },
+			}),
+			listRewindCheckpoints: async (target) => ({
+				ok: true,
+				value: { target, value: { items: [], hasMore: false } },
+			}),
+			getRewindCheckpointDiff: async (target) => ({
+				ok: true,
+				value: { target, value: "" },
+			}),
+			restoreRewindCheckpoint: async (target) => ({
+				ok: true,
+				value: { target, value: { filesRestored: true } },
+			}),
+			prepareRuntimeResend: async (target) => ({
+				ok: true,
+				value: { target, value: { text: "" } },
+			}),
+			setRuntimeModel: async (target, provider, modelId, modelName) => ({
+				ok: true,
+				value: { target, value: { provider, modelId, modelName: modelName?.trim() || modelId } },
+			}),
+			switchRuntimeModel: async () => ({ ok: false, error: { code: "SESSION_COMMAND_FAILED", debugDetails: "预览模式不执行模型切换或请求。" } }),
+			setRuntimeThinking: async (target, thinkingLevel) => ({
+				ok: true,
+				value: { target, value: { thinkingLevel } },
+			}),
+			setRuntimePermission: async (target) => ({
+				ok: true,
+				value: { target, value: {} },
+			}),
+			cloneRuntime: async (target) => ({
+				ok: true,
+				value: { targetSessionId: `${target.sessionId}:copy` },
+			}),
+		},
+		usageStats: {
+			detect: async () => ({
+				installed: false,
+				logPath: null,
+				recordCount: null,
+				firstRecordAt: null,
+				lastRecordAt: null,
+			}),
+			refresh: async () => ({
+				fullRescan: false,
+				parsedRecords: 0,
+				skippedLines: 0,
+			}),
+			get: async () => null as unknown as import("../../shared/types").UsageAggregated,
+		},
+		codexSessions: {
+			scan: async () => [],
+			import: async () => ({ results: [], imported: 0, failed: 0 }),
+		},
+		claudeSessions: {
+			scan: async () => [],
+			import: async () => ({ results: [], imported: 0, failed: 0 }),
+		},
+		openCodeSessions: {
+			scan: async () => [],
+			import: async () => ({ results: [], imported: 0, failed: 0 }),
+		},
+		zcodeSessions: {
+			scan: async () => [],
+			import: async () => ({ results: [], imported: 0, failed: 0 }),
+		},
+		workbuddySessions: {
+			scan: async () => [],
+			import: async () => ({ results: [], imported: 0, failed: 0 }),
+		},
+		cursorSessions: {
+			scan: async () => [],
+			import: async () => ({ results: [], imported: 0, failed: 0 }),
+		},
+		directorySessions: {
+			scan: async () => ({ sessions: [], kind: "none" }),
+			listSources: async () => [],
+			import: async () => ({ results: [], imported: 0, failed: 0 }),
+		},
+		git: {
+			listRepos: async () => [],
+			branches: async () => ({ current: "main", branches: ["main", "dev"] }),
+			checkout: async (_projectId, branch) => ({
+				current: branch,
+				branches: ["main", "dev"],
+			}),
+			createBranch: async (_projectId, branchName) => ({
+				current: branchName,
+				branches: ["main", "dev", branchName],
+			}),
+			// 预览环境无真实 Git，返回空原始内容，差异左侧显示为空。
+			originalContent: async () => "",
+			worktreeList: async () => [],
+			worktreeCreate: async (_projectId, branchName) => ({
+				path: `/tmp/worktree/${branchName}`,
+				branch: branchName,
+			}),
+			worktreeRemove: async () => true,
+			commitLog: async () => [],
+			commitCount: async () => 0,
+			refs: async () => [],
+			branchCompare: async () => ({ files: [], ahead: 0, behind: 0 }),
+			commitDetail: async () => null,
+			commitFileDiff: async () => null,
+			diffFileBetween: async () => "",
+			status: async () => ({ merge: [], index: [], workingTree: [], untracked: [] }),
+			workspaceFileDiff: async () => null,
+			stage: async () => {},
+			unstage: async () => {},
+			discard: async () => {},
+			discardFiles: async () => {},
+			commit: async () => {},
+			cherryPick: async () => {},
+			revert: async () => {},
+			reset: async () => {},
+			dropCommit: async () => {},
+			generateCommitMessage: async () => ({ ok: true, message: "" }),
+			init: async () => {},
+			pull: async () => {},
+			push: async () => {},
+			fetch: async () => undefined,
+			// 预览环境无真实远程：恒返回 null（不显示 push/pull 角标）
+			aheadBehind: async () => null,
+			// 预览环境无主进程监听：恒返回空 watchId，onRefsChanged 是空订阅（不推送）
+			watchRefs: async () => "",
+			unwatchRefs: async () => {},
+			onRefsChanged: () => () => {},
+			deleteFiles: async () => {},
+			// 预览环境无真实子进程：恒报告「PATH 中的 git 可用」
+			detectExecutable: async () => ({
+				source: "path",
+				executable: "git",
+				resolvedPath: "/usr/bin/git",
+				version: "2.53.0",
+				error: null,
+				system: { resolvedPath: "/usr/bin/git", version: "2.53.0", source: "path" },
+			}),
+			// 预览环境无文件对话框：恒取消
+			chooseExecutable: async () => null,
+		},
+		logs: {
+			list: async () => [],
+			listPage: async () => ({ entries: [], total: 0, page: 0, pageSize: 50, hasMore: false }),
+			clear: async () => undefined,
+			openFolder: async () => undefined,
+			getSize: async () => 0,
+		},
+		rpcLogs: {
+			getSize: async () => 0,
+			get: async () => [],
+			getLive: async () => [],
+			save: async () => [],
+			onLog: (_callback: unknown) => () => {},
+			clear: async () => undefined,
+			setLogging: async () => false,
+			getLogging: async () => false,
+		},
+		pi: {
+			check: async () => ({
+				installed: true,
+				command: "pi",
+				version: "preview",
+				searchedDirs: [],
+			}),
+			checkCustom: async (_path) => ({
+				installed: true,
+				command: _path,
+				version: "preview",
+				searchedDirs: [],
+			}),
+		onUpdateProgress: () => () => {},
+		checkUpdate: async () => ({
+				currentVersion: "preview",
+				latestVersion: "preview",
+				hasUpdate: false,
+			}),
+			update: async () => ({
+				command: "pi update pi --no-approve",
+				output: "Preview mode: pi update output",
+				updated: false,
+			}),
+			execInstall: async (_command) => ({
+				success: true,
+				exitCode: 0,
+				stdout: "preview: exec install output",
+				stderr: "",
+			}),
+			checkNpm: async () => ({
+				available: true,
+				version: "preview",
+			}),
+			runtimeNodeCheck: async () => ({
+				installed: false,
+				systemNodeAvailable: true,
+				systemNodeVersion: "v24.13.0",
+				installSupported: true,
+			}),
+			runtimeNodeInstall: async () => ({
+				ok: true,
+				path: "preview",
+				version: "v24.13.0",
+				source: "preview",
+			}),
+			runtimePiInstall: async (_useMirror) => ({
+				success: true,
+				exitCode: 0,
+				stdout: "preview: runtime pi install output",
+				stderr: "",
+			}),
+		},
+		wsl: {
+			listDistros: async () => ["Ubuntu", "Debian"],
+			validateConnection: async (_distro, _user) => ({
+				ok: true,
+				whoami: "preview",
+				piVersion: "preview",
+				piPath: "/usr/local/bin/pi",
+				error: "",
+			}),
+		},
+		app: {
+			edit: async (command) => {
+				document.execCommand(command);
+			},
+			info: async () => ({
+				version: "preview",
+				releasesUrl: "",
+				managedDistribution: false,
+				platform: "win32" as NodeJS.Platform,
+				homeDir: "C:/Users/preview",
+				userDataDir: "C:/Users/preview/AppData/Roaming/pi-desktop",
+			}),
+			preferredSystemLanguages: async () => (navigator.languages?.length ? [...navigator.languages] : [navigator.language]),
+			networkAddresses: async () => [{ address: "192.168.1.100", interfaceName: "Wi-Fi", cidr: "192.168.1.100/24", isPrivate: true }],
+			checkUpdate: async () => undefined,
+			onUpdateStatus: () => () => undefined,
+			onOpenSettings: () => () => undefined,
+			// 预览/浏览器模式没有全局快捷键，订阅退化为空操作
+			onShortcutTriggered: () => () => undefined,
+			getUpdateStatus: async () => null,
+			notifyUpdateSeen: async () => undefined,
+			skipUpdateVersion: async () => undefined,
+			downloadUpdate: async () => undefined,
+			installUpdate: async () => undefined,
+			checkUpdateMirrors: async () => [{ id: "atomgit", status: "ok", latencyMs: 320, speedKBps: 2560, checkedAt: Date.now() }],
+			onOpenInBrowser: () => () => undefined,
+			feedbackEnvironment: async () => ({
+				appVersion: "preview",
+				platform: "win32",
+				arch: "x64",
+				electronVersion: "preview",
+				chromeVersion: "preview",
+				nodeVersion: "preview",
+				pi: {
+					installed: true,
+					command: "pi",
+					version: "preview",
+					searchedDirs: [],
+				},
+			}),
+			getFeedbackProjectContext: async (_projectId: string) => ({
+				projectId: _projectId,
+				projectName: "preview",
+				agentsMd: "",
+				agentsMdTruncated: false,
+				skills: [],
+			}),
+			openExternal: async () => undefined,
+			// 浏览器预览态无主进程：直接返回失败载荷，UI 自动走「在浏览器打开」降级。
+			getChangelog: async () => ({
+				markdown: null,
+				source: null,
+				versionCount: 0,
+				pageUrl: "https://atomgit.com/ayuayue/PiDeck/blob/main/CHANGELOG.zh-CN.md",
+				fetchedAt: null,
+				fromCache: false,
+				stale: false,
+			}),
+			restart: async () => undefined,
+			quit: async () => undefined,
+			openDataDir: async () => ({ ok: true }),
+			rendererLog: async (level, scope, message, detail) => {
+				console[level === "error" ? "error" : level === "warn" ? "warn" : "debug"](`[${scope}] ${message}`, detail);
+			},
+			minimizeWindow: async () => undefined,
+			toggleMaximizeWindow: async () => false,
+			isWindowMaximized: async () => false,
+			onWindowMaximizedChange: () => () => undefined,
+			toggleAlwaysOnTopWindow: async () => false,
+			isWindowAlwaysOnTop: async () => false,
+			closeWindow: async () => undefined,
+			toggleDevTools: async () => false,
+		},
+		skills: {
+			list: async () => ({
+				locations: [
+					{
+						id: "pi-global" as const,
+						label: "~/.pi/agent/skills",
+						path: "C:/Users/preview/.pi/agent/skills",
+						rootMarkdownEnabled: true,
+					},
+					{
+						id: "agents-global" as const,
+						label: "~/.agents/skills",
+						path: "C:/Users/preview/.agents/skills",
+						rootMarkdownEnabled: false,
+					},
+				],
+				skills: [
+					{
+						id: "pi-global:preview-skill",
+						name: "preview-skill",
+						description: "A preview skill",
+						path: "C:/Users/preview/.pi/agent/skills/preview-skill/SKILL.md",
+						dir: "C:/Users/preview/.pi/agent/skills/preview-skill",
+						sourceId: "pi-global" as const,
+						sourceLabel: "~/.pi/agent/skills",
+						type: "directory" as const,
+						enabled: true,
+						valid: true,
+						warnings: [],
+					},
+				],
+			}),
+			readContent: async (_path) => ({
+				content: "# preview-skill\n\nPreview skill body used by the browser preview layout.",
+			}),
+			create: async (input) => ({
+				id: `pi-global:${input.name}`,
+				name: input.name,
+				description: input.description,
+				path: `C:/Users/preview/.pi/agent/skills/${input.name}/SKILL.md`,
+				dir: `C:/Users/preview/.pi/agent/skills/${input.name}`,
+				sourceId: input.locationId,
+				sourceLabel: "~/.pi/agent/skills",
+				type: "directory" as const,
+				enabled: true,
+				valid: true,
+				warnings: [],
+			}),
+			toggle: async (path, enabled) => ({
+				id: `pi-global:${path}`,
+				name: "preview-skill",
+				description: "Preview skill",
+				path,
+				dir: path.replace(/[/\\]SKILL\.md$/, ""),
+				sourceId: "pi-global" as const,
+				sourceLabel: "~/.pi/agent/skills",
+				type: "directory" as const,
+				enabled,
+				valid: true,
+				warnings: [],
+			}),
+			delete: async () => undefined,
+			openFolder: async () => undefined,
+			rename: async (_skillPath, newName) => ({
+				id: `pi-global:preview/${newName}/SKILL.md`,
+				name: newName,
+				description: "Preview skill",
+				path: `C:/Users/preview/.pi/agent/skills/${newName}/SKILL.md`,
+				dir: `C:/Users/preview/.pi/agent/skills/${newName}`,
+				sourceId: "pi-global" as const,
+				sourceLabel: "~/.pi/agent/skills",
+				type: "directory" as const,
+				enabled: true,
+				valid: true,
+				warnings: [],
+			}),
+			exportBundle: async () => ({ path: "C:/Users/preview/PiAgent-Skills-preview", count: 1 }),
+			importBundle: async () => ({ cancelled: false, imported: ["preview-skill"], skipped: [], failed: [] }),
+		},
+		resourceImport: {
+			scan: async (input) => {
+				previewImportKinds.set("preview-scan", input.kind);
+				return {
+					ok: true as const,
+					result: { scanId: "preview-scan", kind: input.kind, target: input.target, sources: [], candidates: [] },
+				};
+			},
+			apply: async (input) => ({
+				ok: true as const,
+				result: {
+					scanId: input.scanId,
+					kind: previewImportKinds.get(input.scanId) ?? "mcp",
+					results: [],
+					imported: 0,
+					skipped: 0,
+					failed: 0,
+				},
+			}),
+		},
+		extensions: {
+			list: async (_forceRefresh = false) => ({
+				extensions: [
+					{
+						id: "user:npm:preview-extension",
+						source: "npm:preview-extension",
+						path: "C:/Users/preview/.pi/agent/npm/node_modules/preview-extension",
+						scope: "user" as const,
+					},
+				],
+				raw: "User packages:\n  npm:preview-extension\n    C:/Users/preview/.pi/agent/npm/node_modules/preview-extension\n",
+			}),
+			uninstall: async () => undefined,
+			install: async (_source: string) => "",
+			toggle: async () => undefined,
+			setWhitelistDisabled: async () => undefined,
+			removeBuiltIn: async () => undefined,
+			restoreBuiltIn: async () => undefined,
+			update: async () => ({
+				command: "pi update --extensions --no-approve",
+				output: "Preview mode: extensions update output",
+				updated: false,
+			}),
+			updateOne: async (_source: string) => ({
+				command: "pi update <source>",
+				output: "Preview mode: extension update-one output",
+				updated: false,
+			}),
+			translateDescription: async (_name: string, _description: string) => "预览中文说明",
+			catalog: async () => ({
+				generatedAt: Date.now(),
+				fromCache: false,
+				items: [
+					{
+						name: "preview-extension",
+						description: "Preview mode extension",
+						author: "preview",
+						types: ["extension"],
+						downloadsPerMonth: 1,
+						publishedAt: Date.now(),
+						searchText: "preview-extension",
+						installSource: "npm:preview-extension",
+						pageUrl: "https://pi.dev/packages/preview-extension",
+					},
+				],
+				recentlyPublished: [
+					{
+						name: "pi-preview-recent",
+						description: "Preview mode recent Pi package",
+						publishedLabel: "2h ago",
+						installSource: "npm:pi-preview-recent",
+						pageUrl: "https://pi.dev/packages/pi-preview-recent",
+					},
+				],
+				page: 1,
+				pageSize: 1,
+				total: 1,
+				lastPage: 1,
+			}),
+			// 内置扩展热更新（预览/Web 模式不联网、无覆盖层）
+			builtInStatus: async () => ({
+				builtin: { version: "1.0.0", fileCount: 13 },
+				overlay: null,
+				hasOverlayFiles: false,
+				hasBackup: false,
+				effectiveVersion: "1.0.0",
+				overlayDir: null,
+			}),
+			builtInCheck: async () => ({
+				ok: true,
+				remoteVersion: "1.0.0",
+				localVersion: "1.0.0",
+				hasUpdate: false,
+				changedFiles: [],
+			}),
+			builtInUpdate: async () => ({ ok: true, updated: false, version: "1.0.0" }),
+			builtInRestore: async () => ({ ok: true, updated: false }),
+			builtInRestorePrevious: async () => ({
+				ok: false,
+				code: "validation" as const,
+				message: "Preview mode: no previous overlay",
+				updated: false,
+			}),
+			builtInOpenDir: async () => undefined,
+		},
+		// 提示词商店官方模板 / 内置技能热更新（预览/Web 模式不联网、无覆盖层）
+		contentStore: {
+			promptsStatus: async () => ({
+				builtin: { version: "1.0.0", fileCount: 0 },
+				overlay: null,
+				hasOverlayFiles: false,
+				hasBackup: false,
+				effectiveVersion: "1.0.0",
+				overlayDir: null,
+			}),
+			promptsCheck: async () => ({
+				ok: true,
+				remoteVersion: "1.0.0",
+				localVersion: "1.0.0",
+				hasUpdate: false,
+				changedFiles: [],
+			}),
+			promptsUpdate: async () => ({ ok: true, updated: false, version: "1.0.0" }),
+			promptsRestore: async () => ({ ok: true, updated: false }),
+			promptsRestorePrevious: async () => ({
+				ok: false,
+				code: "validation" as const,
+				message: "Preview mode: no previous overlay",
+				updated: false,
+			}),
+			promptsOpenDir: async () => undefined,
+			skillsStatus: async () => ({
+				builtin: { version: "1.0.0", fileCount: 0 },
+				overlay: null,
+				hasOverlayFiles: false,
+				hasBackup: false,
+				effectiveVersion: "1.0.0",
+				overlayDir: null,
+			}),
+			skillsCheck: async () => ({
+				ok: true,
+				remoteVersion: "1.0.0",
+				localVersion: "1.0.0",
+				hasUpdate: false,
+				changedFiles: [],
+			}),
+			skillsUpdate: async () => ({ ok: true, updated: false, version: "1.0.0" }),
+			skillsRestore: async () => ({ ok: true, updated: false }),
+			skillsRestorePrevious: async () => ({
+				ok: false,
+				code: "validation" as const,
+				message: "Preview mode: no previous overlay",
+				updated: false,
+			}),
+			skillsOpenDir: async () => undefined,
+		},
+		prompts: {
+			list: async () => ({ templates: [], globalDir: "C:/Users/preview/.pi/agent/prompts" }),
+			create: async (input) => ({
+				name: input.name,
+				path: `C:/Users/preview/.pi/agent/prompts/${input.name}.md`,
+				description: input.description,
+				content: `---\ndescription: ${input.description}\n---\n`,
+				userCreated: true,
+			}),
+			delete: async () => undefined,
+			openFolder: async () => undefined,
+			edit: async (_filePath, _content?) => "---\ndescription: Preview\n---\n\nPreview content",
+			listByProject: async () => ({ templates: [], globalDir: "" }),
+			createInProject: async (_projectId, input) => ({
+				name: input.name,
+				path: `project://${_projectId}/.pi/prompts/${input.name}.md`,
+				description: input.description,
+				content: `---\ndescription: ${input.description}\n---\n`,
+				userCreated: true,
+				scope: "project",
+			}),
+			deleteFromProject: async () => undefined,
+			rename: async (_oldName, newName) => ({
+				name: newName,
+				path: `C:/Users/preview/.pi/agent/prompts/${newName}.md`,
+				description: "Renamed prompt",
+				content: `---\ndescription: Renamed prompt\n---\n`,
+				userCreated: true,
+			}),
+			renameInProject: async (_projectId, _oldName, newName) => ({
+				name: newName,
+				path: `project://${_projectId}/.pi/prompts/${newName}.md`,
+				description: "Renamed project prompt",
+				content: `---\ndescription: Renamed project prompt\n---\n`,
+				userCreated: true,
+				scope: "project",
+			}),
+			toggle: async (filePath, enabled) => ({
+				name: filePath.split("/").pop()?.replace(/\.md$/, "") ?? "prompt",
+				path: filePath,
+				description: "Preview prompt",
+				content: "",
+				userCreated: true,
+				enabled,
+			}),
+			toggleInProject: async (_projectId, name, enabled) => ({
+				name,
+				path: `project://${_projectId}/.pi/prompts/${name}.md`,
+				description: "Preview project prompt",
+				content: "",
+				userCreated: true,
+				scope: "project",
+				enabled,
+			}),
+		},
+		promptStore: {
+			search: async (_query, _opts) => ({ query: _query ?? "", count: 0, prompts: [] }),
+			get: async (_id) => ({ id: _id, title: "", description: "", content: "", type: "TEXT", author: "", category: "", tags: [], votes: 0, createdAt: "" }),
+			import: async (data) => ({
+				name: data.title.toLowerCase().replace(/[^\w-]+/g, "-"),
+				path: `C:/Users/preview/.pi/agent/prompts/${data.title.toLowerCase().replace(/[^\w-]+/g, "-")}.md`,
+				description: data.description,
+				content: data.content,
+				userCreated: true,
+			}),
+		},
+		yaoPrompts: {
+			list: async () => ({ categories: [], prompts: [], repoPath: "" }),
+			detail: async () => ({ title: "", description: "", promptContent: "", fullContent: "" }),
+			import: async (_slug, _category) => ({
+				name: _slug,
+				path: `C:/Users/preview/.pi/agent/prompts/${_slug}.md`,
+				description: "Preview import",
+				content: "Preview content",
+				userCreated: true,
+			}),
+		},
+		skillStore: {
+			search: async () => ({ query: "", count: 0, prompts: [] }),
+			import: async (data, _locationId) => ({
+				name: data.title.toLowerCase().replace(/[^\w-]+/g, "-"),
+				path: `C:/Users/preview/.pi/agent/skills/${data.title.toLowerCase().replace(/[^\w-]+/g, "-")}/SKILL.md`,
+				description: data.description,
+				enabled: true,
+				valid: true,
+				warnings: [],
+				id: `pi-global:preview`,
+				dir: "",
+				sourceId: "pi-global",
+				sourceLabel: "Preview",
+				type: "directory",
+			}),
+		},
+		skillHub: {
+			search: async () => ({ query: "", total: 0, items: [] }),
+			detail: async () => null,
+			install: async (slug) => ({ success: true, slug, installDir: "", message: "Preview install" }),
+		},
+		moa: {
+			authorizeModels: async () => { throw new Error("The browser preview cannot change Pi model permissions."); },
+			getConfig: async (_refresh, scope) => {
+				const resolved = resolveMoaPreferences(moaLibrary, scope);
+				return { configPath: "", configured: normalizeMoaPreferences(resolved.preferences).ok, ...resolved, templates: moaLibrary.templates, defaultTemplateId: moaLibrary.defaultTemplateId, models: [] };
+			},
+			saveConfig: async (request) => {
+				const saved = applyMoaSave(moaLibrary, request);
+				moaLibrary = saved.library;
+				const resolved = resolveMoaPreferences(moaLibrary, saved.scope);
+				const selected = !saved.scope?.sessionId && !saved.scope?.projectPath && saved.templateId ? moaLibrary.templates.find((item) => item.id === saved.templateId) : undefined;
+				const preferences = selected?.preferences ?? resolved.preferences;
+				return { configPath: "", configured: normalizeMoaPreferences(preferences).ok, ...resolved, preferences, templates: moaLibrary.templates, defaultTemplateId: moaLibrary.defaultTemplateId };
+			},
+		},
+		memory: {
+			importFile: async () => ({ cancelled: true as const }),
+			exportFile: async () => ({ cancelled: true }),
+			importBundle: async () => ({ cancelled: true as const }),
+			exportBundle: async () => ({ cancelled: true }),
+			openFolder: async () => "",
+		},
+		settings: {
+			desktopMcpStatus: async () => ({ running: false, allowWrites: false, operationCount: 0 }),
+			get: async (): Promise<AppSettings> => ({ ...previewSettings }),
+			update: async (patch): Promise<AppSettings> => {
+				previewSettings = { ...previewSettings, ...patch };
+				return { ...previewSettings };
+			},
+			restartWebService: async () => undefined,
+			webServiceStatus: async () => ({
+				running: false,
+				host: "",
+				port: 0,
+				token: "",
+				requiresAuth: false,
+			}),
+			testPiProxy: async () => ({
+				success: true,
+				url: "https://api.openai.com/v1/models",
+				elapsedMs: 120,
+				statusCode: 401,
+				message: t("preview.proxyOk"),
+			}),
+			onApplyWindow: noop,
+		},
+		security: {
+			getConfig: async () => createDefaultSecurityConfig(),
+			updateConfig: async () => ({
+				ok: true,
+				config: createDefaultSecurityConfig(),
+			}),
+			setSessionLevel: async () => ({
+				ok: true,
+				config: createDefaultSecurityConfig(),
+			}),
+		},
+		config: {
+			previewProviderMigration: async () => ({ direction: "pi-to-dsh" as const, providers: [] }),
+			applyProviderMigration: async (direction, provider) => ({
+				ok: true,
+				provider,
+				direction,
+				copiedKey: false,
+				wroteViaHost: false,
+			}),
+			getModels: async () => ({
+				raw: '{"providers":{}}',
+				parsed: { providers: {} },
+				revision: "missing",
+			}),
+			getAuth: async () => ({ raw: "{}", parsed: {}, revision: "missing" }),
+			getSettings: async () => ({ raw: "{}", parsed: {}, revision: "missing" }),
+			getTrust: async () => ({ raw: "{}", parsed: {}, revision: "missing" }),
+			getAppendSystem: async () => ({ raw: "# PiAgent 长期记忆\n" }),
+			getMcp: async () => ({
+				writablePath: "",
+				writableFile: { mcpServers: {} },
+				writableRaw: '{\n  "mcpServers": {}\n}\n',
+				writableRevision: "missing",
+				layers: [],
+				servers: [],
+			}),
+			saveMcp: async () => ({ valid: true }),
+			probeMcp: async () => ({ ok: true, transport: "stdio" as const, detail: "preview" }),
+			// 预览模式无真实 pi 配置目录，返回占位（源文件页不显示路径行）。
+			getConfigDir: async () => "",
+			saveModels: async () => ({ valid: true, modelLoadOk: true, modelCount: 2, modelLoadReason: null, modelLoadDetail: "" }),
+			// 预览模式无主进程验证链路：返回空订阅函数保持 API 形状一致。
+			onModelsVerifyResult: () => () => {},
+			onModelsChanged: () => () => {},
+			saveAuth: async () => ({ valid: true }),
+			saveSettings: async () => ({ valid: true }),
+			saveRaw: async () => ({ valid: true }),
+			export: async () =>
+				JSON.stringify({
+					version: 1,
+					exportedAt: new Date().toISOString(),
+					files: { "models.json": {}, "auth.json": {}, "settings.json": {}, "mcp.json": { mcpServers: {} }, "APPEND_SYSTEM.md": "# PiAgent 长期记忆\n" },
+				}),
+			import: async () => ({ valid: true }),
+			getProviderCatalog: async () => [],
+			fetchModels: async () => ({
+				success: true,
+				models: [
+					{ id: "gpt-4o", name: "GPT-4o" },
+					{ id: "gpt-4o-mini", name: "GPT-4o Mini" },
+				],
+			}),
+			// 设计预览：内置 TokenDance 目录返回空（不触真实网络）
+			getTokendanceModels: async () => ({ models: [], fromCache: false, at: 0 }),
+			tokendanceAuthStart: async () => ({ ok: false, error: "preview" }),
+			tokendanceAuthAwait: async () => ({ ok: false, error: "preview" }),
+			tokendanceAuthCancel: async () => ({ ok: true }),
+			tokendanceAuthExchange: async () => ({ ok: false, error: "preview" }),
+			installTokendance: async () => ({ ok: false, modelCount: 0, piSaved: false, dshSaved: false, error: "preview" }),
+			testProvider: async () => ({
+				success: true,
+				model: "gpt-4o-mini",
+				snippet: "Hello! How can I help you today?",
+				tokens: { input: 8, output: 7 },
+				latencyMs: 320,
+			}),
+			visionGetConfig: async () => ({
+				config: null,
+				configDir: "/tmp/preview/.pi/agent",
+			}),
+			visionSaveConfig: async () => ({ ok: true }),
+			visionGetLog: async () => ({ exists: false, size: 0, content: "", truncated: false }),
+			visionClearLog: async () => ({ ok: true }),
+			visionGetEvents: async () => ({ exists: false, size: 0, events: [], truncated: false }),
+			visionClearEvents: async () => ({ ok: true }),
+			fetchUsage: async () => ({
+				success: false,
+				error: "preview",
+			}),
+			getUsageProbes: async () => ({ recognized: null, templates: [], errors: [] }),
+			saveUsageProbes: async () => ({ ok: false, error: "preview" }),
+			listUsageProbeStates: async () => ({ providers: {}, errors: [] }),
+			testUsageProbe: async () => ({ success: false, error: "preview" }),
+			installUsageSkill: async () => ({ success: false, error: "preview" }),
+			installImageGenSkill: async () => ({ success: false, error: "preview" }),
+		},
+		configBackups: {
+			list: async () => ({ ok: true, backups: [] }),
+			create: async () => ({ ok: true, id: "backup-preview.json" }),
+			read: async () => null,
+			restore: async () => ({ ok: false, error: "preview" }),
+			delete: async () => ({ ok: true }),
+			deleteMany: async () => ({ ok: true, deleted: 0 }),
+			deleteAll: async () => ({ ok: true }),
+		},
+		pet: {
+			onState: noop,
+			list: async () => [{ id: "clawd", displayName: "Clawd", source: "builtin", spritesheetUrl: "" }],
+			searchCatalog: async () => [],
+			installCatalogItem: async () => undefined,
+			setEnabled: async () => undefined,
+			setId: async () => undefined,
+			moveWindow: async () => undefined,
+			moveBy: async () => undefined,
+			ready: () => undefined,
+			contextMenu: async () => undefined,
+			focusAgent: async () => undefined,
+			onFocusTarget: noop,
+			getPendingFocusTarget: async () => null,
+			onSprite: noop,
+			onNotify: noop,
+			setPreviewMode: async () => undefined,
+			onPreviewMode: noop,
+			onCaps: noop,
+			testNotify: async () => undefined,
+			tease: async () => undefined,
+			setDragging: async () => undefined,
+			getCurrent: async () => ({ id: "clawd", displayName: "Clawd", source: "builtin", spritesheetUrl: "" }),
+		},
+		sounds: {
+			// 预览模式：不真实播放，事件订阅空操作（保持 PiDesktopApi 形状完整）
+			onPlay: noop,
+			listCustom: async () => [],
+			importCustom: async () => ({ ok: false, error: "canceled" as const }),
+			removeCustom: async () => false,
+		},
+		announcements: {
+			// 预览模式：无公告数据，返回空快照保持 PiDesktopApi 形状完整（订阅空操作）
+			list: async () => ({ items: [], fetchedAt: null, source: "cache" as const, readIds: [], notifiedIds: [] }),
+			refresh: async () => ({ items: [], fetchedAt: null, source: "cache" as const, readIds: [], notifiedIds: [] }),
+			markRead: async () => true,
+			markAllRead: async () => true,
+			markNotified: async () => true,
+			onChanged: () => () => {},
+		},
+		terminal: {
+			onCreated: () => () => {},
+			programs: async () => [],
+			launch: async () => {
+				throw new Error("CLI launch requires the desktop application");
+			},
+			// 预览模式只按归属键过滤：agent 目标用 agentId，project 目标用项目 id
+			list: async (target) => terminalTabs.filter((tab) => tab.agentId === (target.kind === "agent" ? target.agentId : target.projectId)),
+			ensure: async (target) => {
+				const key = target.kind === "agent" ? target.agentId : target.projectId;
+				const existing = terminalTabs.filter((tab) => tab.agentId === key);
+				if (existing.length > 0) return existing;
+				return [await createTerminalTab(key)];
+			},
+			create: (target) => createTerminalTab(target.kind === "agent" ? target.agentId : target.projectId),
+			input: async (tabId, data) => {
+				for (const listener of terminalDataListeners) {
+					listener({ tabId, data });
+				}
+			},
+			resize: async () => undefined,
+			close: async (tabId) => {
+				const index = terminalTabs.findIndex((tab) => tab.id === tabId);
+				if (index >= 0) terminalTabs.splice(index, 1);
+			},
+			onData: (callback) => {
+				terminalDataListeners.add(callback);
+				return () => {
+					terminalDataListeners.delete(callback);
+				};
+			},
+			onExit: (callback) => {
+				terminalExitListeners.add(callback);
+				return () => {
+					terminalExitListeners.delete(callback);
+				};
+			},
+			shells: async () => [
+				{ shell: "powershell", label: "PowerShell", available: true },
+				{ shell: "pwsh", label: "pwsh", available: true },
+				{ shell: "cmd", label: "cmd", available: true },
+			],
+		},
+		feishu: {
+			connect: async () => ({ success: true, message: "预览模式" }),
+			connectTemp: async () => ({ success: false, message: "预览模式不支持" }),
+			disconnect: async () => ({ success: true }),
+			connectByBot: async () => ({ success: false, message: "预览模式不支持" }),
+			statusRequest: async () => ({ status: "disconnected" as const, activeBindings: 0 }),
+			onStatus: () => () => {},
+			botsList: async () => [],
+			botAdd: async () => ({ success: false, error: "预览模式不支持" }),
+			botRemove: async () => false,
+			botConfig: async () => undefined,
+			botSecret: async () => "",
+			testConnection: async () => ({ success: false, message: "预览模式不支持" }),
+			bindingsList: async () => [],
+			bindingRemove: async () => false,
+			bindingUpdate: async () => undefined,
+			onMessages: () => () => {},
+			onBindingsChanged: () => () => {},
+			onBotsChanged: () => () => {},
+			onWhoamiResult: () => () => {},
+			sessionBotGet: async () => null,
+			sessionBotSet: async () => ({ success: true }),
+		},
+		browser: {
+			openExternal: async () => {},
+		},
+		scratchPad: {
+			list: async () => [],
+			create: async () => ({ id: "", name: "", path: "", createdAt: 0, updatedAt: 0 }),
+			delete: async () => {},
+			load: async () => ({ content: "", lastEditedAt: 0, cursorPosition: 0 }),
+			save: async () => {},
+			export: async () => false,
+		},
+
+		// 生图预览桩：预览模式不联网、无落盘图片，直接返回未配置 / 空图
+		imagegen: {
+			generate: async (_request) => ({ ok: false, error: "notConfigured" }),
+			getConfig: async () => ({ providers: [], activeProviderId: "", activeModel: "" }),
+			saveConfig: async (config) => ({ ok: true, config }),
+			fetchComfyModels: async () => ({ ok: false, error: "ComfyUI model listing is unavailable in preview" }),
+			readImageBlob: async () => null,
+		},
+		hyperframes: {
+			chooseParent: async () => null,
+			chooseProject: async () => null,
+			createProject: async () => ({ ok: false, error: "HyperFrames project creation is unavailable in preview mode." }),
+			startPreview: async () => ({ ok: false, error: "HyperFrames preview is unavailable in preview mode." }),
+			stopPreview: async () => ({ ok: false, error: "HyperFrames preview is unavailable in preview mode." }),
+			render: async () => ({ ok: false, error: "HyperFrames rendering is unavailable in preview mode." }),
+		},
+		voiceTranscription: {
+			getLocalStatus: async () => ({ installed: false, ready: false, busy: false, downloadedBytes: 0, totalBytes: 0, modelDirectory: "" }),
+			manageLocal: async () => ({ installed: false, ready: false, busy: false, downloadedBytes: 0, totalBytes: 0, modelDirectory: "", error: "pluginMissing" }),
+			getConfig: async () => ({
+				baseUrl: "https://api.openai.com/v1",
+				model: "whisper-1",
+				language: "",
+				hasApiKey: false,
+			}),
+			saveConfig: async (config) => ({
+				ok: true,
+				config: {
+					baseUrl: config.baseUrl,
+					model: config.model,
+					language: config.language,
+					hasApiKey: false,
+				},
+			}),
+			transcribe: async () => ({ ok: false, error: "notConfigured" }),
+			cancel: async () => {},
+		},
+		// 模型目录预览桩：无内置目录可读，返回「不可用」空态，仅供预览不崩溃
+		catalog: {
+			status: async () => ({ builtin: null, overlay: null, hasOverlayFiles: false, hasBackup: false }),
+			check: async () => ({ ok: false, code: "network", message: "preview stub" }),
+			updateFromGithub: async () => ({ ok: false, code: "network", message: "preview stub" }),
+			restore: async () => ({ ok: true, updated: false }),
+			restorePrevious: async () => ({ ok: false, code: "no-backup", message: "preview stub" }),
+			openFile: async () => undefined,
+		},
+		// 快捷消息预览桩：预览模式没有真实配置文件（配置在 userData/quick-messages.json），
+		// 用固定夹具让弹框在预览/截图里可用，不假装能读写磁盘。
+		quickMessages: {
+			get: async () => ({
+				items: [...PREVIEW_QUICK_MESSAGES],
+				defaults: [...PREVIEW_QUICK_MESSAGES],
+				filePath: "(preview)",
+				seeded: false,
+				defaultsAvailable: false,
+			}),
+			save: async (items) => ({
+				ok: true as const,
+				snapshot: { items, defaults: [...PREVIEW_QUICK_MESSAGES], filePath: "(preview)", seeded: false, defaultsAvailable: false },
+			}),
+			openFile: async () => undefined,
+		},
+		automation: {
+			getSnapshot: async () => ({
+				revision: 0,
+				settings: { maxConcurrentRuns: 1, historyLimit: 200 },
+				tasks: [],
+				runs: [],
+			}),
+			createTask: async (input) => ({
+				id: "preview-task",
+				name: input.name,
+				projectId: input.projectId,
+				prompt: input.prompt,
+				schedule: input.schedule,
+				enabled: input.enabled !== false,
+				budget: {
+					// 预览桩模拟主进程 normalizeBudget 的落盘形态：null/缺省键不输出（=不限），
+					// 既不在预览里伪造默认值，也保持与 AutomationTask.budget（无 null）同型。
+					...(input.budget?.timeoutMs == null ? {} : { timeoutMs: input.budget.timeoutMs }),
+					...(input.budget?.maxTokens == null ? {} : { maxTokens: input.budget.maxTokens }),
+					...(input.budget?.maxCostUsd == null ? {} : { maxCostUsd: input.budget.maxCostUsd }),
+					...(input.budget?.maxSteps == null ? {} : { maxSteps: input.budget.maxSteps }),
+				},
+				createdAt: Date.now(),
+				updatedAt: Date.now(),
+			}),
+			updateTask: async (taskId, patch) => ({
+				id: taskId,
+				name: patch.name ?? "Updated Task",
+				projectId: patch.projectId ?? "preview-project",
+				prompt: patch.prompt ?? "",
+				schedule: patch.schedule ?? { type: "manual" },
+				enabled: patch.enabled !== false,
+				budget: { timeoutMs: 30 * 60_000 },
+				createdAt: Date.now(),
+				updatedAt: Date.now(),
+			}),
+			deleteTask: async () => true,
+			runNow: async (taskId) => ({
+				id: "preview-run",
+				taskId,
+				taskName: "Preview Task",
+				projectId: "preview-project",
+				trigger: "manual",
+				status: "succeeded",
+				queuedAt: Date.now(),
+				startedAt: Date.now(),
+				endedAt: Date.now(),
+				durationMs: 1000,
+				updatedAt: Date.now(),
+				inputTokens: 100,
+				outputTokens: 200,
+				costUsd: 0.01,
+				stepCount: 2,
+				events: [],
+			}),
+			abortRun: async () => true,
+			deleteRuns: async (runIds) => runIds.length,
+			clearRuns: async () => 0,
+			updateSettings: async (patch) => ({
+				maxConcurrentRuns: patch.maxConcurrentRuns ?? 1,
+				historyLimit: patch.historyLimit ?? 200,
+			}),
+			previewCron: async () => ({ valid: true, nextRuns: [] }),
+			onChanged: () => () => {},
+		},
+	};
+}

@@ -1,0 +1,10 @@
+{
+  "id": "twemoji-rabbit",
+  "displayName": "兔兔",
+  "description": "软萌的小兔子，跟随 Pi 的工作状态变化。",
+  "spritesheetPath": "spritesheet.webp",
+  "columns": 8,
+  "rows": 9,
+  "cellWidth": 192,
+  "cellHeight": 208
+}

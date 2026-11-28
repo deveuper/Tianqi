@@ -1,0 +1,389 @@
+import type { PiSkillLocation, PiSkillSummary } from "./skills";
+
+// ── Pi / NPM / Config ──────────────────────────────────────────────────
+
+export type PiCommand = {
+	name: string;
+	description?: string;
+	source?: string;
+};
+
+export type PiInstallStatus = {
+	installed: boolean;
+	command?: string;
+	version?: string;
+	searchedDirs: string[];
+	error?: string;
+	/**
+	 * WSL 模式下解析出的 Linux 绝对路径（如 /home/dev/.nvm/versions/node/v22/bin/pi）。
+	 * `command` 是给人看的 `wsl -d … -u … <path>` 形式，本字段留给设置页做可复制的诊断信息。
+	 */
+	piPath?: string;
+};
+
+/**
+ * 设置页「验证并保存」的 WSL 连接结果。
+ * piVersion / piPath 由与 agent 启动同一条探测链路产出，避免「验证通过但启动失败」。
+ */
+export type WslConnectionValidation = {
+	ok: boolean;
+	whoami: string;
+	piVersion: string;
+	piPath: string;
+	error: string;
+};
+
+/** 安装命令执行结果 */
+export type PiInstallExecResult = {
+	success: boolean;
+	exitCode: number | null;
+	stdout: string;
+	stderr: string;
+};
+
+/** npm 可用性检测结果 */
+export type NpmAvailabilityResult = {
+	available: boolean;
+	version?: string;
+	error?: string;
+};
+
+export type ConfigFileDiagnostic = {
+	fileName: string;
+	message: string;
+	line?: number;
+	column?: number;
+	snippet?: string;
+	docsUrl: string;
+};
+
+export type ConfigFileReadResult<T> = {
+	raw: string;
+	parsed: T;
+	revision: string;
+	diagnostic?: ConfigFileDiagnostic;
+};
+
+// ── Project Resources / Extensions ─────────────────────────────────────
+
+export type ProjectResourceOverrides = {
+	/** 当前项目禁用的全局扩展 source；不修改全局启用状态。 */
+	disabledGlobalExtensions: string[];
+	/** 当前项目禁用的全局技能稳定键（sourceId:name）。 */
+	disabledGlobalSkills: string[];
+	/** 当前项目禁用的全局提示词稳定键（规范化 name）。 */
+	disabledGlobalPrompts: string[];
+};
+
+export type ProjectInheritedResourceToggleInput = {
+	projectId: string;
+	kind: "extension" | "skill" | "prompt";
+	key: string;
+	enabled: boolean;
+};
+
+export type ProjectResourceListResult = {
+	skills: PiSkillSummary[];
+	extensions: PiExtensionSummary[];
+	skillLocations: PiSkillLocation[];
+	overrides: ProjectResourceOverrides;
+};
+
+/** 运行时发现的资源（packages / settings 显式路径 / 祖先 .agents/skills）的只读描述。 */
+export type ProjectResourceDiscoveryResult = {
+	skills: Array<{
+		id: string;
+		name: string;
+		path: string;
+		dir: string;
+		sourceId: string;
+		sourceLabel: string;
+		description: string;
+		enabled: boolean;
+		managed: boolean;
+	}>;
+	prompts: Array<{
+		name: string;
+		path: string;
+		sourceId: string;
+		sourceLabel: string;
+		description: string;
+		enabled: boolean;
+		managed: boolean;
+	}>;
+	extensions: Array<{
+		source: string;
+		path: string;
+		sourceId: string;
+		sourceLabel: string;
+		physicalScope: "user" | "project";
+		enabled: boolean;
+		managed: boolean;
+	}>;
+};
+
+export type ProjectResourceDirectoryKind = "project-pi" | "project-agents" | "prompts";
+
+export type CreateProjectSkillInput = {
+	projectId: string;
+	name: string;
+	description: string;
+	locationId: Extract<PiSkillLocation["id"], "project-pi" | "project-agents">;
+};
+
+export type PiExtensionSummary = {
+	id: string;
+	source: string;
+	path?: string;
+	/** 本地安装包 package.json 的真实名称；用于跨 npm:/绝对路径识别同一包。 */
+	packageName?: string;
+	/** Registered external computer package has missing local runtime files; never implies successful tool execution. */
+	loadError?: string;
+	/** 非 npm/git 安装的本地文件扩展，通过文件系统自动发现 */
+	scope: "user" | "project" | "unknown";
+	/** PiDeck 内置扩展，不可卸载 */
+	builtIn?: boolean;
+	/** 过滤式安装（pi list 的 "(filtered)" 标记）：包完整安装但只选择性加载指定资源 */
+	filtered?: boolean;
+	/** 是否启用（未在 disabledExtensions 列表中） */
+	enabled?: boolean;
+	currentVersion?: string;
+	latestVersion?: string;
+	hasUpdate?: boolean;
+	updateError?: string;
+	/** Immutable local and remote Git revision IDs. A different remote tip is not proof of ancestry. */
+	gitUpdate?: { currentCommit: string; remoteCommit: string; ref?: string };
+};
+
+export type PiPackageInfo = {
+	name: string;
+	description: string;
+	installCmd: string;
+	tags: string[];
+	downloads: string;
+	updated: string;
+	npmUrl: string;
+	repoUrl?: string;
+	/** pi.dev 详情页的 name 查询参数；部分包名和扩展展示名不完全一致。 */
+	piPackageName?: string;
+};
+
+export type PiExtensionListResult = {
+	extensions: PiExtensionSummary[];
+	raw: string;
+	/** 检测到的扩展冲突：内置扩展因与三方扩展同名而被自动禁用 */
+	conflicts?: { builtIn: string; thirdParty: string }[];
+};
+
+export type PiCliUpdateResult = {
+	command: string;
+	output: string;
+	updated: boolean;
+	/** An execution error is distinct from a successful no-op update. */
+	failed?: boolean;
+};
+
+export type PiUpdateProgress = {
+	phase: "checking" | "preparing" | "installing" | "verifying" | "activating" | "done" | "error";
+	/** Bounded updater output; contains no local paths or command line. */
+	message?: string;
+};
+
+export type PiUpdateCheckResult = {
+	currentVersion?: string;
+	latestVersion?: string;
+	hasUpdate: boolean;
+	error?: string;
+};
+
+export type PiProxyTestResult = {
+	success: boolean;
+	url: string;
+	elapsedMs: number;
+	statusCode?: number;
+	message?: string;
+	error?: string;
+	bypassed?: boolean;
+};
+
+// ── App Info / Updates / Logging ───────────────────────────────────────
+
+export type AppInfo = {
+	version: string;
+	releasesUrl: string;
+	/** 本地 PiAgent 定制发行版没有 PiDeck 上游壳更新通道。 */
+	managedDistribution: boolean;
+	/** Existing local edition release notes and version folders. */
+	localReleaseDirectory?: string;
+	/** 当前运行平台：win32 / darwin / linux，用于 UI 中按平台条件渲染（如 WSL 选项仅在 Windows 显示） */
+	platform: NodeJS.Platform;
+	/** 用户 home 目录，供扩展读取本地文件（如 memory-store.json） */
+	homeDir: string;
+	/** PiDeck 数据目录（app.getPath("userData")）：配置、会话、诊断等数据所在，跨平台实际路径由主进程解析 */
+	userDataDir: string;
+	/** 开发态 git 分支名（多 worktree 并行时区分窗口）；正式包/共享分支为空。 */
+	devBranch?: string;
+	/** pi CLI 版本（探测失败/未安装时缺省，UI 显示 —）；进程生命周期内缓存。 */
+	piVersion?: string;
+	/** 当前启用的 DSH 运行时版本（bundled manifest）；未启用/开发态缺省。 */
+	dshRuntimeVersion?: string;
+	/** 内置 pi-ai 目录清单 source.packageVersion；不含 overlay。 */
+	piAiVersion?: string;
+	electronVersion?: string;
+	chromeVersion?: string;
+	nodeVersion?: string;
+	/** 打包构建时间（ISO）：app.asar 的 mtime；开发态为 package.json mtime。 */
+	buildTime?: string;
+	/** 安装时间（ISO，仅打包态）：安装/升级时写入的 exe mtime。 */
+	installedAt?: string;
+};
+
+export type FeedbackEnvironment = {
+	appVersion: string;
+	platform: NodeJS.Platform;
+	arch: string;
+	electronVersion: string;
+	chromeVersion: string;
+	nodeVersion: string;
+	pi: PiInstallStatus;
+};
+
+/** 应用更新生命周期阶段（由 electron-updater 事件映射）。 */
+export type AppUpdatePhase = "idle" | "checking" | "available" | "downloading" | "ready" | "installing" | "error";
+
+/** 更新交付能力：automatic=应用内下载/安装；manual=仅检测并引导至 Release。 */
+export type AppUpdateDeliveryMode = "automatic" | "manual";
+
+/**
+ * 应用更新下载/安装状态（随 app:update-status-changed 快照推送）。
+ * 语义对齐 Netcatty/electron-updater：检测到新版本后 autoDownload 开启时
+ * 自动进入 checking→downloading→ready 全链路，UI 无需弹窗打断。
+ */
+export type AppUpdateDownloadState = {
+	/** 当前阶段。idle = 无活动（已最新 / 从未检查）；error 时 error 字段有值。
+	 * installing 表示已请求退出并等待安装器接管；ready + error 表示安装未启动，可重试。 */
+	phase: AppUpdatePhase;
+	/** 目标版本（available / downloading / ready 时存在）。 */
+	version?: string;
+	/** 下载进度 0-100（downloading 时存在）。 */
+	percent?: number;
+	bytesPerSecond?: number;
+	transferred?: number;
+	total?: number;
+	/** 失败原因（phase=error，或 phase=ready 但上次安装启动失败）。 */
+	error?: string;
+	/**
+	 * 失败种类：check = 还没开始下包（含 macOS 只查不装）；download = 下包装失败。
+	 * 渲染层据此选「检查失败」或「下载失败」，缺省按检查失败处理，避免误报下载。
+	 */
+	errorKind?: "check" | "download";
+};
+
+/**
+ * 主进程后台更新检查推送给渲染层的状态快照（齿轮角标 / toast / 设置页卡片用）。
+ * 由主进程 UpdateService 定时检查后通过 app:update-status-changed 推送。
+ */
+export type AppUpdateStatusSnapshot = {
+	/** 最后一次后台检查完成时间（毫秒时间戳）；缺省 = 尚未检查。 */
+	lastCheckAt?: number;
+	/** 当前平台的更新交付能力。macOS 无 Developer ID 签名时为 manual。 */
+	deliveryMode: AppUpdateDeliveryMode;
+	/** 自动下载偏好；manual 交付模式为 null（该开关不适用）。 */
+	autoDownload?: boolean | null;
+	/** PiDeck 应用更新状态；null = 尚未触发检查且无活动状态。 */
+	app: {
+		latestVersion?: string;
+		hasUpdate: boolean;
+		/** 用户跳过的版本（该版本不再主动提示，手动检测仍可查看）。 */
+		skippedVersion?: string;
+		/** 最近一次已提示过的版本（“每版本只提示一次”判定）。 */
+		notifiedVersion?: string;
+		/** 下载/安装状态机（electron-updater 事件驱动）。 */
+		download: AppUpdateDownloadState;
+	} | null;
+	/** Pi CLI 更新状态；null = 尚未成功检查过。 */
+	piCli: {
+		currentVersion?: string;
+		latestVersion?: string;
+		hasUpdate: boolean;
+		/** 最近一次已提示过的版本。 */
+		notifiedVersion?: string;
+		error?: string;
+	} | null;
+	/** 内置模型目录（pi-ai-catalog）更新状态；null = 尚未成功检查过。 */
+	catalog: {
+		/** 当前生效版本（覆盖层优先，否则内置）；无有效目录为 null。 */
+		localVersion?: string | null;
+		/** 远端（GitHub main 分支）最新版本；检查成功时存在。 */
+		latestVersion?: string;
+		hasUpdate: boolean;
+		error?: string;
+	} | null;
+};
+
+export type AppLogLevel = "debug" | "info" | "warn" | "error";
+
+export type AppLogEntry = {
+	id: string;
+	time: number;
+	level: AppLogLevel;
+	scope: string;
+	message: string;
+	detail?: unknown;
+};
+
+export type AppLogQuery = {
+	level?: AppLogLevel | "all";
+	search?: string;
+	/** 起始时间（含），毫秒时间戳 */
+	from?: number;
+	/** 截止时间（含），毫秒时间戳 */
+	to?: number;
+	/** 兼容旧调用：返回最近 N 条 */
+	limit?: number;
+	/** 分页页码（0 基），与 pageSize 同时传入时走分页模式 */
+	page?: number;
+	pageSize?: number;
+};
+
+/** 分页日志结果：服务端按过滤条件分页，避免一次性拉全量/截断旧日志。 */
+export type AppLogPage = {
+	/** 当前页条目（时间倒序，最新在前） */
+	entries: AppLogEntry[];
+	/** 符合过滤条件的总条数 */
+	total: number;
+	/** 当前页码（0 基） */
+	page: number;
+	pageSize: number;
+	/** 是否还有下一页 */
+	hasMore: boolean;
+};
+
+export type PiRuntimeEvent = {
+	agentId: string;
+	event: unknown;
+};
+
+/**
+ * 更新日志拉取结果。
+ *
+ * markdown 为 null 表示所有源都失败、内容校验不通过且**没有本地缓存可兜底**——
+ * 此时 UI 应降级为「在浏览器打开」，不要向用户报网络错。
+ * pageUrl 始终有值，正是给这个降级路径用的。
+ */
+export type ChangelogPayload = {
+	/** markdown 正文；失败为 null。 */
+	markdown: string | null;
+	/** 实际取到内容的源；失败为 null。 */
+	source: "atomgit" | "github" | null;
+	/** 正文解析出的版本条目数（诊断用）。 */
+	versionCount: number;
+	/** CHANGELOG 网页地址，供降级「在浏览器打开」。 */
+	pageUrl: string;
+	/** 内容抓取时间（ISO）。缓存命中=当时；网络直取=本次；无内容=null。 */
+	fetchedAt: string | null;
+	/** 本次内容来自本地缓存（TTL 内复用，或网络失败兜底），未发生成功的网络请求。 */
+	fromCache: boolean;
+	/** 网络失败退回旧缓存：内容可能不是最新，UI 应提示「刷新」取最新。 */
+	stale: boolean;
+};

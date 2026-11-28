@@ -1,0 +1,450 @@
+import { shell } from "electron";
+import { existsSync } from "node:fs";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
+import { createProjectFileReadBoundary, resolveProjectFileReadPath, resolveProjectFileWritePath, type ProjectFileReadBoundary } from "../files/projectFileAccess";
+import { homedir } from "node:os";
+import { getPiAgentDir } from "../localProfile";
+import { trashPath } from "../fs/trash";
+import type { AppSettings, CreatePiPromptTemplateInput, PiPromptTemplateListResult, PiPromptTemplateSummary } from "../../shared/types";
+import { parseWslUncPath, toWindowsHostPath, type WslEnvironment } from "../wsl/WslPaths";
+import type { MainProcessTranslationKey } from "../../shared/i18n/mainProcessCopy";
+import { nativeResourceEnabled, readSettingsObject, updateNativeResourceSettings } from "../resourceWhitelist";
+
+type PromptCopy = (key: MainProcessTranslationKey, params?: Record<string, string | number>) => string;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readDisabledPromptNames(settings: Record<string, unknown>): string[] {
+	const value = settings.disabledPrompts;
+	return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+}
+
+/** 推荐模板：用户刚接触 prompt templates 时可快速上手的实用模板。
+ * 标记 userCreated: false，在 UI 中显示为只读条目。 */
+
+/**
+ * 管理 pi 全局 Prompt Templates 目录 (~/.pi/agent/prompts/)。
+ *
+ * Prompt Templates 是 markdown 文件，用户可在 pi 中输入 /<name> 快速展开。
+ * frontmatter 支持 description、argument-hint 等元数据。
+ */
+export class PromptManager {
+	private promptsDir: string;
+	private wslEnvironment: WslEnvironment | null = null;
+	/** PiDeck 设置的读取/写入（禁用列表持久化）；未配置时开关不生效（旧行为）。 */
+	private settingsProvider: (() => AppSettings) | null = null;
+	private settingsPatcher: ((patch: Partial<AppSettings>) => Promise<AppSettings>) | null = null;
+
+	constructor(
+		home?: string,
+		private readonly translate: PromptCopy = () => "Prompt operation failed.",
+	) {
+		this.promptsDir = home ? join(home, ".pi", "agent", "prompts") : join(getPiAgentDir(), "prompts");
+	}
+
+	/** 注入 PiDeck 设置读写：启用后 toggle 同步持久化禁用列表（模板白名单模式的依据）。 */
+	configureSettings(getSettings: () => AppSettings, patchSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>) {
+		this.settingsProvider = getSettings;
+		this.settingsPatcher = patchSettings;
+	}
+
+	/** 模板名是否在 PiDeck settings 禁用列表（小写比较；未配置 settings 时视为未禁用）。 */
+	private isDisabledInSettings(name: string): boolean {
+		if (!this.settingsProvider) return false;
+		const key = name.toLowerCase();
+		return (this.settingsProvider().disabledPrompts ?? []).some((disabledName) => disabledName.toLowerCase() === key);
+	}
+
+	/**
+	 * 开关模板：写 PiDeck settings 禁用列表（模板白名单模式 --no-prompt-templates/
+	 * --prompt-template 的依据）。内置推荐模板（builtin://，无磁盘文件）不可禁用。
+	 */
+	async toggle(filePath: string, enabled: boolean): Promise<PiPromptTemplateSummary> {
+		const comparablePath = await this.resolveExistingGlobalPath(filePath);
+		const { templates } = await this.list();
+		const template = templates.find((item) => item.path === comparablePath);
+		if (!template) throw new Error(this.translate("mainPrompt.fileNotFound"));
+		await updateNativeResourceSettings(join(dirname(this.promptsDir), "settings.json"), "prompts", [join(this.promptsDir, `${template.name}.md`), template.path], enabled);
+		if (this.settingsProvider && this.settingsPatcher) {
+			const current = this.settingsProvider().disabledPrompts ?? [];
+			const nameKey = template.name.toLowerCase();
+			const nextList = current.filter((name) => name.toLowerCase() !== nameKey);
+			if (!enabled) nextList.push(template.name);
+			await this.settingsPatcher({ disabledPrompts: nextList });
+		}
+		return (await this.list()).templates.find((item) => item.path === comparablePath)!;
+	}
+
+	/** Reads project-local prompt disables; global PiDeck settings must not affect equal project names. */
+	private async readProjectSettings(projectRoot: string, boundary: ProjectFileReadBoundary): Promise<Record<string, unknown>> {
+		const settingsFile = join(projectRoot, ".pi", "settings.json");
+		if (!existsSync(settingsFile)) return {};
+		try {
+			const safeSettingsFile = await resolveProjectFileReadPath(boundary, settingsFile);
+			const parsed: unknown = JSON.parse((await readFile(safeSettingsFile, "utf8")).replace(/^\uFEFF/, ""));
+			return isRecord(parsed) ? parsed : {};
+		} catch {
+			return {};
+		}
+	}
+
+	/** Toggles one project-owned template by updating that project's whitelist input. */
+	async toggleInProject(projectPath: string, promptName: string, enabled: boolean): Promise<PiPromptTemplateSummary> {
+		const projectRoot = resolve(this.hostPath(projectPath));
+		const boundary = await this.createProjectBoundary(projectRoot);
+		const name = this.validProjectPromptName(promptName);
+		const target = await this.resolveExistingProjectPath(boundary, join(projectRoot, ".pi", "prompts", `${name}.md`));
+		const settingsFile = await this.resolveProjectWritePath(boundary, join(projectRoot, ".pi", "settings.json"));
+		await updateNativeResourceSettings(settingsFile, "prompts", [join(projectRoot, ".pi", "prompts", `${name}.md`), target], enabled, (settings) => {
+			const next = readDisabledPromptNames(settings).filter((entry) => entry.toLowerCase() !== name.toLowerCase());
+			if (!enabled) next.push(name);
+			settings.disabledPrompts = next;
+		});
+		return (await this.listByProject(projectRoot)).templates.find((item) => item.path === target)!;
+	}
+
+	/** 将 prompt 目录切换到统一解析出的 WSL HOME；null 恢复 Windows home。 */
+	configureWsl(environment: WslEnvironment | null) {
+		this.wslEnvironment = environment;
+		this.promptsDir = environment ? join(environment.windowsHome, ".pi", "agent", "prompts") : join(getPiAgentDir(), "prompts");
+	}
+
+	private async globalBoundary(): Promise<ProjectFileReadBoundary> {
+		await mkdir(this.promptsDir, { recursive: true });
+		try {
+			return await createProjectFileReadBoundary(this.promptsDir);
+		} catch {
+			throw new Error(this.translate("mainPrompt.globalEditOnly"));
+		}
+	}
+
+	private async resolveExistingGlobalPath(filePath: string): Promise<string> {
+		try {
+			return await resolveProjectFileReadPath(await this.globalBoundary(), this.hostPath(filePath));
+		} catch {
+			throw new Error(this.translate("mainPrompt.globalEditOnly"));
+		}
+	}
+
+	private async resolveGlobalWritePath(filePath: string): Promise<string> {
+		try {
+			return await resolveProjectFileWritePath(await this.globalBoundary(), this.hostPath(filePath));
+		} catch {
+			throw new Error(this.translate("mainPrompt.globalEditOnly"));
+		}
+	}
+
+	/** 项目路径来自 renderer 的存储格式，Windows fs 边界统一使用当前 WSL 的主机路径。 */
+	private hostPath(path: string): string {
+		if (!this.wslEnvironment || process.platform !== "win32" || (!path.startsWith("/") && !parseWslUncPath(path))) {
+			return path;
+		}
+		try {
+			return toWindowsHostPath(path, this.wslEnvironment);
+		} catch {
+			return path;
+		}
+	}
+
+	private async createProjectBoundary(projectRoot: string): Promise<ProjectFileReadBoundary> {
+		try {
+			return await createProjectFileReadBoundary(projectRoot);
+		} catch {
+			throw new Error(this.translate("mainPrompt.globalEditOnly"));
+		}
+	}
+
+	private async resolveExistingProjectPath(boundary: ProjectFileReadBoundary, targetPath: string): Promise<string> {
+		try {
+			return await resolveProjectFileReadPath(boundary, targetPath);
+		} catch {
+			throw new Error(this.translate("mainPrompt.globalEditOnly"));
+		}
+	}
+
+	private async resolveProjectWritePath(boundary: ProjectFileReadBoundary, targetPath: string): Promise<string> {
+		try {
+			return await resolveProjectFileWritePath(boundary, targetPath);
+		} catch {
+			throw new Error(this.translate("mainPrompt.globalEditOnly"));
+		}
+	}
+
+	private validProjectPromptName(value: string): string {
+		const raw = value.trim().replace(/\.md$/i, "");
+		const normalized = this.normalizeName(raw);
+		if (!normalized || normalized !== raw.toLowerCase()) {
+			throw new Error(this.translate("mainPrompt.nameRequired"));
+		}
+		return normalized;
+	}
+
+	getDir(): string {
+		return this.promptsDir;
+	}
+
+	async list(): Promise<PiPromptTemplateListResult> {
+		const boundary = await this.globalBoundary();
+		const entries = await readdir(this.promptsDir).catch(() => []);
+		const templates: PiPromptTemplateSummary[] = [];
+
+		for (const entry of entries) {
+			if (!entry.endsWith(".md")) continue;
+			if (entry.endsWith(".d.md")) continue;
+			let fullPath: string;
+			try {
+				fullPath = await resolveProjectFileReadPath(boundary, join(this.promptsDir, entry));
+			} catch {
+				continue;
+			}
+			const raw = await readFile(fullPath, "utf8").catch(() => "");
+			if (!raw) continue;
+
+			const name = basename(entry, ".md");
+			const frontmatter = this.parseFrontmatter(raw);
+			const description = frontmatter.description ?? raw.split(/\r?\n/).find((line) => line.trim()) ?? "";
+
+			templates.push({
+				name,
+				path: fullPath,
+				description: description.replace(/^["']|["']$/g, "").trim(),
+				content: raw,
+				userCreated: true,
+				scope: "global",
+				// 禁用状态 = PiDeck settings 禁用列表（模板白名单模式的依据）
+				enabled: !this.isDisabledInSettings(name) && nativeResourceEnabled(join(this.promptsDir, entry), dirname(this.promptsDir), readSettingsObject(join(dirname(this.promptsDir), "settings.json")).prompts),
+			});
+		}
+
+		// 按 name 排序
+		templates.sort((a, b) => a.name.localeCompare(b.name));
+
+		return { templates, globalDir: this.promptsDir };
+	}
+
+	async create(input: CreatePiPromptTemplateInput): Promise<PiPromptTemplateSummary> {
+		const name = this.normalizeName(input.name);
+		if (!name) throw new Error(this.translate("mainPrompt.nameRequiredDetailed"));
+		const description = input.description.trim();
+		if (!description) throw new Error(this.translate("mainPrompt.descriptionRequired"));
+
+		const filePath = await this.resolveGlobalWritePath(join(this.promptsDir, `${name}.md`));
+		if (existsSync(filePath)) throw new Error(this.translate("mainPrompt.alreadyExists", { name }));
+
+		// 内容仅含 frontmatter 中的 description，正文由用户后续在编辑器中编写，不与 skill 重复展示描述
+		const content = `---\ndescription: ${description.replace(/\n/g, " ")}\n---\n`;
+		await writeFile(filePath, content, "utf8");
+
+		return {
+			name,
+			path: filePath,
+			description,
+			content,
+			userCreated: true,
+			enabled: !this.isDisabledInSettings(name) && nativeResourceEnabled(join(this.promptsDir, `${name}.md`), dirname(this.promptsDir), readSettingsObject(join(dirname(this.promptsDir), "settings.json")).prompts),
+		};
+	}
+
+	async delete(filePath: string): Promise<void> {
+		const candidate = await this.resolveGlobalWritePath(filePath);
+		if (!existsSync(candidate)) throw new Error(this.translate("mainPrompt.fileNotFound"));
+		const safeFilePath = await this.resolveExistingGlobalPath(candidate);
+		// 提示词模板是用户内容：删除走系统回收站（可恢复）；回收站不可用时抛错，拒绝硬删。
+		await trashPath(safeFilePath, { source: "prompts:delete" });
+	}
+
+	/** 扫描项目 .pi/prompts/ 目录下的模板 */
+	async listByProject(projectPath: string): Promise<PiPromptTemplateListResult> {
+		const projectRoot = resolve(this.hostPath(projectPath));
+		const boundary = await this.createProjectBoundary(projectRoot);
+		const lexicalPromptsDir = join(projectRoot, ".pi", "prompts");
+		let projectPromptsDir = lexicalPromptsDir;
+		if (existsSync(lexicalPromptsDir)) {
+			try {
+				projectPromptsDir = await resolveProjectFileReadPath(boundary, lexicalPromptsDir);
+			} catch {
+				return { templates: [], globalDir: lexicalPromptsDir };
+			}
+		}
+		const entries = await readdir(projectPromptsDir, { withFileTypes: true }).catch(() => []);
+		const templates: PiPromptTemplateSummary[] = [];
+		const settings = await this.readProjectSettings(projectRoot, boundary);
+		const disabledNames = new Set(readDisabledPromptNames(settings).map((name) => name.toLowerCase()));
+		for (const entry of entries) {
+			if (!entry.isFile() || !entry.name.endsWith(".md") || entry.name.endsWith(".d.md")) continue;
+			let fullPath: string;
+			try {
+				fullPath = await resolveProjectFileReadPath(boundary, join(lexicalPromptsDir, entry.name));
+			} catch {
+				continue;
+			}
+			const raw = await readFile(fullPath, "utf8").catch(() => "");
+			if (!raw) continue;
+			const name = basename(entry.name, ".md");
+			const frontmatter = this.parseFrontmatter(raw);
+			const description = frontmatter.description ?? raw.split(/\r?\n/).find((line) => line.trim()) ?? "";
+
+			templates.push({
+				name,
+				path: fullPath,
+				description: description.replace(/^["']|["']$/g, "").trim(),
+				content: raw,
+				userCreated: true,
+				scope: "project",
+				enabled: !disabledNames.has(name.toLowerCase()) && nativeResourceEnabled(join(lexicalPromptsDir, entry.name), join(projectRoot, ".pi"), settings.prompts),
+			});
+		}
+		templates.sort((a, b) => a.name.localeCompare(b.name));
+		return { templates, globalDir: lexicalPromptsDir };
+	}
+
+	/** 在项目 .pi/prompts/ 下创建模板 */
+	async createInProject(projectPath: string, input: CreatePiPromptTemplateInput): Promise<PiPromptTemplateSummary> {
+		const projectRoot = resolve(this.hostPath(projectPath));
+		const boundary = await this.createProjectBoundary(projectRoot);
+		const projectPromptsDir = join(projectRoot, ".pi", "prompts");
+		const name = this.normalizeName(input.name);
+		if (!name) throw new Error(this.translate("mainPrompt.nameRequiredDetailed"));
+		const description = input.description.trim();
+		if (!description) throw new Error(this.translate("mainPrompt.descriptionRequired"));
+		const filePath = await this.resolveProjectWritePath(boundary, join(projectPromptsDir, `${name}.md`));
+		if (existsSync(filePath)) throw new Error(this.translate("mainPrompt.alreadyExists", { name }));
+		await mkdir(dirname(filePath), { recursive: true });
+		// 内容仅含 frontmatter 中的 description，正文由用户后续编辑
+		const content = `---\ndescription: ${description.replace(/\n/g, " ")}\n---\n`;
+		await writeFile(filePath, content, "utf8");
+		const settings = await this.readProjectSettings(projectRoot, boundary);
+		return {
+			name,
+			path: filePath,
+			description,
+			content,
+			userCreated: true,
+			scope: "project",
+			enabled: !readDisabledPromptNames(settings).some((entry) => entry.toLowerCase() === name.toLowerCase()) && nativeResourceEnabled(join(projectPromptsDir, `${name}.md`), join(projectRoot, ".pi"), settings.prompts),
+		};
+	}
+
+	/** 从项目 .pi/prompts/ 删除模板 */
+	async deleteFromProject(projectPath: string, promptName: string): Promise<void> {
+		const projectRoot = resolve(this.hostPath(projectPath));
+		const boundary = await this.createProjectBoundary(projectRoot);
+		const name = this.validProjectPromptName(promptName);
+		const filePath = await this.resolveExistingProjectPath(boundary, join(projectRoot, ".pi", "prompts", `${name}.md`));
+		// 项目内模板同样走回收站，避免误删后无法恢复。
+		await trashPath(filePath, { source: "prompts:delete-project" });
+	}
+
+	async openFolder(): Promise<void> {
+		await mkdir(this.promptsDir, { recursive: true });
+		await shell.openPath(this.promptsDir);
+	}
+
+	/**
+	 * 读取模板原始内容（供编辑器使用）
+	 */
+	async readContent(filePath: string): Promise<string> {
+		return readFile(await this.resolveExistingGlobalPath(filePath), "utf8");
+	}
+
+	/**
+	 * 保存模板内容
+	 */
+	async writeContent(filePath: string, content: string): Promise<void> {
+		await writeFile(await this.resolveGlobalWritePath(filePath), content, "utf8");
+	}
+
+	/** Save a project-local template after re-validating the canonical project boundary. */
+	async writeContentInProject(projectPath: string, filePath: string, content: string): Promise<void> {
+		const projectRoot = resolve(this.hostPath(projectPath));
+		const boundary = await this.createProjectBoundary(projectRoot);
+		const safePath = await this.resolveProjectWritePath(boundary, filePath);
+		await writeFile(safePath, content, "utf8");
+	}
+
+	private parseFrontmatter(raw: string): Record<string, string> {
+		const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+		const result: Record<string, string> = {};
+		if (!match) return result;
+		for (const line of match[1].split(/\r?\n/)) {
+			const index = line.indexOf(":");
+			if (index === -1) continue;
+			const key = line.slice(0, index).trim();
+			let value = line.slice(index + 1).trim();
+			value = value.replace(/^['\"]|['\"]$/g, "");
+			if (key) result[key] = value;
+		}
+		return result;
+	}
+
+	/** 重命名全局模板：将 <oldName>.md 重命名为 <newName>.md */
+	async rename(oldName: string, newName: string): Promise<PiPromptTemplateSummary> {
+		const normalizedOld = this.normalizeName(oldName);
+		const normalizedNew = this.normalizeName(newName);
+		if (!normalizedOld || !normalizedNew) throw new Error(this.translate("mainPrompt.nameRequired"));
+		if (normalizedOld === normalizedNew) throw new Error(this.translate("mainPrompt.sameName"));
+
+		const oldCandidate = await this.resolveGlobalWritePath(join(this.promptsDir, `${normalizedOld}.md`));
+		const newPath = await this.resolveGlobalWritePath(join(this.promptsDir, `${normalizedNew}.md`));
+		if (!existsSync(oldCandidate)) throw new Error(this.translate("mainPrompt.notFound", { name: oldName }));
+		const oldPath = await this.resolveExistingGlobalPath(oldCandidate);
+		if (existsSync(newPath)) throw new Error(this.translate("mainPrompt.alreadyExists", { name: normalizedNew }));
+
+		await rename(oldPath, newPath);
+		// 读取新文件内容返回摘要
+		const raw = await readFile(newPath, "utf8");
+		const frontmatter = this.parseFrontmatter(raw);
+		const description = frontmatter.description ?? "";
+		return {
+			name: normalizedNew,
+			path: newPath,
+			description: description.replace(/^["']|["']$/g, "").trim(),
+			content: raw,
+			userCreated: true,
+			scope: "global",
+		};
+	}
+
+	/** 重命名项目级模板 */
+	async renameInProject(projectPath: string, oldName: string, newName: string): Promise<PiPromptTemplateSummary> {
+		const projectRoot = resolve(this.hostPath(projectPath));
+		const boundary = await this.createProjectBoundary(projectRoot);
+		const normalizedOld = this.validProjectPromptName(oldName);
+		const normalizedNew = this.normalizeName(newName);
+		if (!normalizedOld || !normalizedNew) throw new Error(this.translate("mainPrompt.nameRequired"));
+		if (normalizedOld === normalizedNew) throw new Error(this.translate("mainPrompt.sameName"));
+
+		const oldPath = await this.resolveExistingProjectPath(boundary, join(projectRoot, ".pi", "prompts", `${normalizedOld}.md`));
+		const newPath = await this.resolveProjectWritePath(boundary, join(projectRoot, ".pi", "prompts", `${normalizedNew}.md`));
+		if (existsSync(newPath)) throw new Error(this.translate("mainPrompt.alreadyExists", { name: normalizedNew }));
+
+		await rename(oldPath, newPath);
+		const raw = await readFile(newPath, "utf8");
+		const frontmatter = this.parseFrontmatter(raw);
+		const description = frontmatter.description ?? "";
+		return {
+			name: normalizedNew,
+			path: newPath,
+			description: description.replace(/^["']|["']$/g, "").trim(),
+			content: raw,
+			userCreated: true,
+			scope: "project",
+		};
+	}
+
+	/** 规范化模板名称：保留 Unicode 字母（含中文等非拉丁文字）、数字和连字符，其余替换为连字符 */
+	private normalizeName(value: string): string {
+		return (
+			value
+				.trim()
+				// 替换非（Unicode 字母/数字/连字符）的字符为连字符
+				.replace(/[^\p{L}\p{N}-]/gu, "-")
+				.replace(/-+/g, "-")
+				.replace(/^-|-$/g, "")
+				.toLowerCase()
+		);
+	}
+}

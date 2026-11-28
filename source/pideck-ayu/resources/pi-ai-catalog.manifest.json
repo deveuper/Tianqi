@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "packageName": "@earendil-works/pi-ai",
+    "packageVersion": "0.86.1",
+    "dataSha256": "353a99a6e2fde86bd127e3e06882ce288ce35dcc213dc3874ab1e164d5af49fb",
+    "fileCount": 41
+  },
+  "catalogSha256": "d4e73b448b3b686c0d7fe634c70a300d6d528b4811b4804298e67b70970f98f3",
+  "entryCount": 1443
+}

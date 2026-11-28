@@ -1,0 +1,10 @@
+{
+  "id": "twemoji-unicorn",
+  "displayName": "独角兽",
+  "description": "闪闪发光的独角兽，跟随 Pi 的工作状态变化。",
+  "spritesheetPath": "spritesheet.webp",
+  "columns": 8,
+  "rows": 9,
+  "cellWidth": 192,
+  "cellHeight": 208
+}

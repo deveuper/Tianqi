@@ -1,0 +1,8 @@
+{
+  "name": "piagent-app-snapshot",
+  "version": "1.0.2",
+  "private": true,
+  "type": "module",
+  "description": "Application snapshot with Windows-MCP UI tree and per-call local consent",
+  "pi": { "extensions": ["./index.mjs"] }
+}

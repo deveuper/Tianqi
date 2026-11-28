@@ -1,0 +1,10 @@
+{
+  "id": "twemoji-octopus",
+  "displayName": "章鱼",
+  "description": "好奇的小章鱼，跟随 Pi 的工作状态变化。",
+  "spritesheetPath": "spritesheet.webp",
+  "columns": 8,
+  "rows": 9,
+  "cellWidth": 192,
+  "cellHeight": 208
+}
