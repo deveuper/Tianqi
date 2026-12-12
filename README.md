@@ -2,7 +2,7 @@
 
 派天启是基于官方 Pi 的桌面工作台。仓库包含桌面壳、Boss 与 MoA、资源搜索、本地语音和 Windows 操作授权的适配源码。快照扩展位于桌面资源目录。欢迎查看、修改和派生。
 
-**1.0.34** 可在更新页直接检测 Pi 命令行环境，定时任务会提示排队或跳过。本版还修复了用量刷新中断、模型上限读错和部分退出等待。[查看本版改动、已知限制与待验证项](CHANGELOG.md)
+**1.0.35** 修正折叠摘要里的工具调用次数，修复受管版误保存外部 Pi 路径和切换环境后沿用旧版本提示的问题。保留更新页环境检测和用量面板持续刷新的改进。[查看本版改动、已知限制与待验证项](CHANGELOG.md)
 
 Windows x64 安装程序和便携包均未进行代码签名。请核对同名 SHA-256 文件，安装或解压到新空目录。保留原目录和其中的 `data`，新目录不会自动导入账号与会话。
 
@@ -23,7 +23,7 @@ Windows x64 安装程序和便携包均未进行代码签名。请核对同名 S
 
 可续接的小组使用各自的原生线程。跨工具交接只附上选定的结论，其他小组的整段历史保留在原处。小组用量区分本次调用和外部会话累计。各工具的缓存读写统计不可直接换算为费用。
 
-[扩展源码与权限说明](source/pideck-ayu/packages/piagent-subagents/README.md) · [本版更新和安装说明](https://github.com/deveuper/Tianqi/releases/tag/v1.0.34)
+[扩展源码与权限说明](source/pideck-ayu/packages/piagent-subagents/README.md) · [本版更新和安装说明](https://github.com/deveuper/Tianqi/releases/tag/v1.0.35)
 
 ## 许可
 
@@ -31,4 +31,4 @@ Windows x64 安装程序和便携包均未进行代码签名。请核对同名 S
 
 协作适配基于 [nicobailon / pi-subagents](https://github.com/nicobailon/pi-subagents)。语音模型遵循[单独的模型条款](packages/piagent-local-voice/THIRD-PARTY-NOTICES.md)。更多[实现来源、使用方式参考和本地待审项](https://deveuper.github.io/Pi-DeveAgent/references.html)见官网。
 
-源码快照对应桌面版本 `1.0.34`。Windows 安装包随 GitHub Release 发布。
+源码快照对应桌面版本 `1.0.35`。Windows 安装包随 GitHub Release 发布。

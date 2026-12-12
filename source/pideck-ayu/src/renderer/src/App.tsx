@@ -92,6 +92,7 @@ import { detectRendererPlatform } from "./lib/detectRendererPlatform";
 import { msUntilNextThemeBoundary } from "../../shared/themeSchedule";
 
 import { usePiUpdate } from "./hooks/usePiUpdate";
+import { piVersionSource } from "../../shared/piVersionSource";
 import { useProviderUsageStartupWarmup } from "./hooks/useProviderUsage";
 
 import { useBackgroundUpdateWatch } from "./hooks/useBackgroundUpdateWatch";
@@ -827,15 +828,36 @@ export function App() {
 	const resolvedLocale = resolveLocale(settings.language, systemLanguage ?? undefined);
 	setI18nLocale(resolvedLocale);
 
+	// 只跟随已保存的来源。旧 WSL 查询即使最后返回，也不能覆盖切回本地后的版本。
+	const piSource = piVersionSource(settings);
+	const appInfoRequest = useRef(0);
+	const refreshAppInfo = useCallback(() => {
+		const request = ++appInfoRequest.current;
+		void api.app
+			.info()
+			.then((info) => {
+				if (request !== appInfoRequest.current) return;
+				setAppInfo(info);
+				store.set(managedPiAgentEditionAtom, info.managedDistribution === true);
+				document.title = info.devBranch ? `Pi DeveAgent · ${info.devBranch}` : "Pi DeveAgent";
+			})
+			.catch(() => undefined);
+	}, [store]);
+	useEffect(() => {
+		setAppInfo((prev) => (prev.piVersion ? { ...prev, piVersion: undefined } : prev));
+		refreshAppInfo();
+		return () => { appInfoRequest.current++; };
+	}, [piSource, refreshAppInfo]);
+
 	// ===== Pi 更新/安装/代理 hook (H1) =====
 	const piUpdate = usePiUpdate({
 		settings,
 		setSettings,
-		setAppInfo,
+		refreshAppInfo,
 		showToast,
 		api,
 	});
-	const { piStatus, piChecking, environmentDialog, setPiStatus, setEnvironmentDialog } = piUpdate;
+	const { piStatus, piChecking, environmentDialog, setEnvironmentDialog } = piUpdate;
 	// pi 环境引导（Node→npm→pi 三步）：弹窗打开时自动检测第一步，关闭时重置一次性状态。
 	// 依赖只取稳定的 checkNode（useCallback）；piGuide 对象每次渲染都是新引用，
 	// 直接依赖会因 checkNode 内部 setState → 重渲染 → effect 重跑而形成检测循环。
@@ -1774,15 +1796,6 @@ export function App() {
 			.preferredSystemLanguages()
 			.then((languages) => setSystemLanguage(languages.find((language) => typeof language === "string" && language.trim()) ?? null))
 			.catch(() => setSystemLanguage(null));
-		void api.app
-			.info()
-			.then((info) => {
-				setAppInfo(info);
-				store.set(managedPiAgentEditionAtom, info.managedDistribution === true);
-				// 与窗口标题一致：开发态功能分支时文档标题带分支名
-				document.title = info.devBranch ? `Pi DeveAgent · ${info.devBranch}` : "Pi DeveAgent";
-			})
-			.catch(() => undefined);
 		void api.imagegen
 			.getConfig()
 			.then(setImageGenConfig)
@@ -2773,10 +2786,7 @@ export function App() {
 			// WSL/Windows pi 源切换：重新检测 pi 环境、刷新项目和会话列表
 			if ("wslEnabled" in patch || "wslDistro" in patch || "wslUser" in patch) {
 				// WSL 配置变更后强制重探：否则切换 distro/用户名仍会命中旧的 wsl:// 绝对路径缓存
-				void api.pi
-					.check(true)
-					.then((next) => setPiStatus(next))
-					.catch(() => undefined);
+				void piUpdate.refreshPiSource().catch(() => undefined);
 				void api.projects
 					.list()
 					.then(setProjects)
@@ -4328,6 +4338,7 @@ export function App() {
 					<EnvironmentOverlay open={environmentDialog}>
 						<EnvironmentDialog
 							status={piStatus}
+							onRestoreManagedPath={appInfo.managedDistribution && !settings.wslEnabled && settings.customPiPath?.trim() && !settings.customPiPath.trim().startsWith("wsl://") ? piUpdate.clearCustomPiPath : undefined}
 							checking={piChecking}
 							guide={piGuide}
 							onClose={() => {

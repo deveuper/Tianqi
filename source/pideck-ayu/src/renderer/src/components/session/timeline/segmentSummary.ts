@@ -24,7 +24,8 @@ export function buildProcessSummary(items: TurnDisplayItem[]): ProcessSummary {
 	let errorCount = 0;
 	for (const item of items) {
 		if (item.kind === "process-entry") {
-			if (item.entry.kind === "tool-entry") toolCount += 1;
+			// Adjacent calls share a group. Count the same rows that ToolGroup renders.
+			if (item.entry.kind === "tool-entry") toolCount += item.entry.group.messages.length;
 			else if (item.entry.kind === "retry-entry") retryCount += 1;
 			else if (item.entry.kind === "error-entry") errorCount += 1;
 			else thinkingCount += 1;

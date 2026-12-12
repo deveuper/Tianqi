@@ -2,6 +2,15 @@
   "version": 1,
   "announcements": [
     {
+      "id": "deve-release-1-0-35",
+      "title": "派天启 1.0.35 · 工具计数与环境切换",
+      "body": "折叠会话里的工具记录时，现在按组内的实际调用次数汇总。此前一个工具组里即使有多次调用，也只计一次。\n\n受管 Windows 版在本机运行时使用随包 Pi，不能用外部路径覆盖。旧版设置可能误存外部 Pi 路径，本版会拒绝保存这种覆盖设置，并允许清空旧值。切换 WSL 环境，或在支持自定义路径的非受管版中更换 Pi 路径后，「关于」不再沿用旧环境的版本信息。\n\n保留 1.0.34 的更新页环境检测、用量面板持续刷新、模型上限识别和定时任务反馈。随包官方 Pi 仍为 1.7.0，不会自动升级。\n\n在 1.0.34 的合成长会话中未复现自动跳到底部的现象，长会话滚动行为仍待验证。\n\nWindows x64 安装版与便携版均未签名。请核对对应的 SHA-256，安装或解压至新空目录。保留旧目录和 data，新目录不会自动迁移资料。\n\n[下载与校验文件](https://github.com/deveuper/Tianqi/releases/tag/v1.0.35) · [完整更新说明](https://deveuper.github.io/release-notes/pai-tianqi-1.0.35.html) · [鸣谢与待审核内容](https://deveuper.github.io/Pi-DeveAgent/references.html#review)",
+      "level": "info",
+      "category": "notice",
+      "publishedAt": "2026-12-13T00:26:00+08:00",
+      "effectiveUntil": "2027-03-13T00:26:00+08:00"
+    },
+    {
       "id": "deve-release-1-0-34",
       "title": "派天启 1.0.34 · 环境检测与用量刷新",
       "body": "在「设置 → 更新」可一键检测环境。默认受管安装在没有检测缓存时会显示 Pi 核心版本和「尚未检测」，此时还不能确定命令行是否可用。随包 Pi 仍为 1.7.0，不会自动升级。\n\n开启用量自动刷新并打开面板后，派天启会按设定间隔持续查询。间隔为 0 时不轮询。导入模型时可识别更多上限字段，Gemini 单独声明的输入与输出上限会分别保留。手动运行定时任务时会提示已排队或已跳过，并防止重复点击。\n\n退出时会取消受管内置资源的只读上游检查，减少因此产生的等待。其他原因造成的退出延迟仍可能发生。\n\nWindows x64 安装版与便携版均未签名。请比对同名 SHA-256 文件，安装或解压到新空目录。保留旧目录和 data，新目录不会自动迁移资料。\n\n上游采样截至北京时间 2026 年 12 月 12 日 23:30 前，实际发布时间以 GitHub Release 为准。\n\n[下载与校验文件](https://github.com/deveuper/Tianqi/releases/tag/v1.0.34) · [完整更新说明](https://deveuper.github.io/release-notes/pai-tianqi-1.0.34.html) · [鸣谢与待审核内容](https://deveuper.github.io/Pi-DeveAgent/references.html#review)",

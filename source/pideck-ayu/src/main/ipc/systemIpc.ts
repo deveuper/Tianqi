@@ -9,6 +9,7 @@ import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { suppliedLocalPath } from "../utils/suppliedLocalPath";
 import { ipcChannels } from "../../shared/ipc";
+import { piVersionSource } from "../../shared/piVersionSource";
 import { requireDshEdition } from "../editionPolicy";
 import { canConnectModelProvider, displayModelApiKey, isLocalModelEndpoint } from "../../shared/localModelProviders";
 import { UPDATE_REPO, UPDATE_REPO_OWNER } from "../update/releaseRepo";
@@ -451,11 +452,24 @@ export function registerSystemIpc(deps: SystemIpcDeps): void {
 
 	// ── Pi 检测 ──────────────────────────────────────────────────────
 
-	ipcMain.handle(ipcChannels.piCheck, async (_event, force?: unknown) => {
+	// 在主进程核对代次后直接合并缓存。设置保存尚未返回时，旧渲染窗口也不能写回上个来源。
+	let installProbe = 0;
+	const staleProbe = (): PiInstallStatus => ({ installed: false, superseded: true, searchedDirs: [] });
+	ipcMain.handle(ipcChannels.piCheck, async (_event, force?: unknown, cache?: unknown) => {
+		const persist = cache === "startup" || cache === "manual" || cache === "inline";
+		const probe = persist ? ++installProbe : installProbe;
 		const settings = settingsStore.get();
 		// 渲染层输入不可信：只认布尔 true，其他一律当非强制重检
 		const forceWslProbe = force === true;
 		const status = await piLocator.check(settings.customPiPath, settings.wslEnabled, settings.wslDistro, settings.wslUser, { forceWslProbe });
+		if (probe !== installProbe) return staleProbe();
+		if (persist) {
+			await settingsStore.update({
+				piInstall: status.installed && status.command && status.version ? { command: status.command, version: status.version } : undefined,
+				...(status.installed && cache !== "manual" ? { piEnvironmentChecked: true } : {}),
+			});
+			if (probe !== installProbe) return staleProbe();
+		}
 		void appLogger.info("pi", "Pi check completed", {
 			installed: status.installed,
 			version: status.version,
@@ -466,11 +480,17 @@ export function registerSystemIpc(deps: SystemIpcDeps): void {
 		return status;
 	});
 
+	let customPathProbe = 0;
 	ipcMain.handle(ipcChannels.piCheckCustom, async (_event, customPath: string) => {
+		const probe = ++customPathProbe;
 		const settings = settingsStore.get();
 		const status = await piLocator.validateCustomPath(customPath, settings.wslEnabled, settings.wslDistro, settings.wslUser);
+		// A newer validation or a saved source change supersedes this path, even after A → B → A.
+		if (probe !== customPathProbe) return staleProbe();
 		if (status.installed && status.command) {
-			await settingsStore.update({ customPiPath: status.command });
+			installProbe++;
+			await settingsStore.update({ customPiPath: status.command, piInstall: status.version ? { command: status.command, version: status.version } : undefined });
+			if (probe !== customPathProbe) return staleProbe();
 			void refreshPiModelCatalogs().catch(() => undefined);
 		}
 		void appLogger.info("pi", "Custom pi path checked", {
@@ -950,7 +970,7 @@ export function registerSystemIpc(deps: SystemIpcDeps): void {
 				const result = await extensionManager.updatePi((progress) => broadcastDesktopEvent(ipcChannels.piUpdateProgress, progress));
 				broadcastDesktopEvent(ipcChannels.piUpdateProgress, { phase: result.failed ? "error" : "done" });
 				if (result.updated) {
-					appInfoPromise = undefined;
+					appInfoCache = undefined;
 					void refreshPiModelCatalogs().catch(() => undefined);
 				}
 				void appLogger.info("pi", "Pi update command completed", { updated: result.updated, bytes: result.output.length });
@@ -969,14 +989,15 @@ export function registerSystemIpc(deps: SystemIpcDeps): void {
 
 	// Share concurrent requests. A temporary failure reading the managed slot must
 	// not leave About without a Pi version for the lifetime of the window.
-	let appInfoPromise: Promise<AppInfo> | undefined;
+	let appInfoCache: { source: string; request: Promise<AppInfo> } | undefined;
 
 	const resolveAppInfo = (): Promise<AppInfo> => {
-		if (appInfoPromise) return appInfoPromise;
+		const settings = settingsStore.get();
+		const source = piVersionSource(settings);
+		if (appInfoCache?.source === source) return appInfoCache.request;
 		const request = (async (): Promise<AppInfo> => {
 			let piVersion: string | undefined;
 			try {
-				const settings = settingsStore.get();
 				if (isManagedDistribution() && !settings.wslEnabled && !settings.customPiPath?.trim()) {
 					// Reading the installed version is independent of the CLI health check.
 					piVersion = resolveManagedPiRuntime().version;
@@ -1012,9 +1033,9 @@ export function registerSystemIpc(deps: SystemIpcDeps): void {
 				...times,
 			};
 		})();
-		appInfoPromise = request;
+		appInfoCache = { source, request };
 		const forget = () => {
-			if (appInfoPromise === request) appInfoPromise = undefined;
+			if (appInfoCache?.request === request) appInfoCache = undefined;
 		};
 		void request.then((info) => {
 			if (info.managedDistribution && !info.piVersion) forget();
@@ -1485,6 +1506,24 @@ export function registerSystemIpc(deps: SystemIpcDeps): void {
 
 	ipcMain.handle(ipcChannels.settingsUpdate, async (_event, patch: Partial<AppSettings>) => {
 		const prevSettings = settingsStore.get();
+		// piInstall 只由绑定了来源的检测写入，忽略旧窗口提交的无来源缓存。
+		if ("piInstall" in patch) {
+			patch = { ...patch };
+			delete patch.piInstall;
+		}
+		// 主动选择路径不能借用启动时对旧配置的回退。切换 WSL 用户/发行版也须核对显式标记。
+		if ("customPiPath" in patch || "wslEnabled" in patch || "wslDistro" in patch || "wslUser" in patch) {
+			const next = { ...prevSettings, ...patch };
+			const sourceChanged = piVersionSource(prevSettings) !== piVersionSource(next);
+			if (next.customPiPath?.trim() && (next.customPiPath !== prevSettings.customPiPath || (sourceChanged && next.wslEnabled && next.customPiPath.includes("wsl://")))) {
+				piLocator.resolveCustomCommand(next.customPiPath, next.wslEnabled, next.wslDistro, next.wslUser);
+			}
+			if (sourceChanged) {
+				customPathProbe++;
+				installProbe++;
+				patch = { ...patch, piInstall: undefined };
+			}
+		}
 		const settings = await settingsStore.update(patch);
 		if ("desktopMcpEnabled" in patch || "desktopMcpAllowWrites" in patch) {
 			try { await applyDesktopMcpSettings?.(settings); }

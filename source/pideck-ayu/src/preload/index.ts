@@ -800,7 +800,7 @@ const api = {
 		 * 检测 pi 环境。`force` = 忽略 WSL 探测缓存重新扫描，
 		 * 用于用户显式点「检测环境」或刚改过 WSL 配置（否则负缓存 TTL 内看不到新装好的 pi）。
 		 */
-		check: (force?: boolean) => ipcRenderer.invoke(ipcChannels.piCheck, force === true) as Promise<PiInstallStatus>,
+		check: (force?: boolean, cache?: "startup" | "manual" | "inline") => ipcRenderer.invoke(ipcChannels.piCheck, force === true, cache) as Promise<PiInstallStatus>,
 		/** 验证用户手动输入的 pi 路径，通过后主进程会自动保存到 settings.customPiPath */
 		checkCustom: (customPath: string) => ipcRenderer.invoke(ipcChannels.piCheckCustom, customPath) as Promise<PiInstallStatus>,
 		checkUpdate: () => ipcRenderer.invoke(ipcChannels.piUpdateCheck) as Promise<PiUpdateCheckResult>,

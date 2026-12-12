@@ -1,6 +1,6 @@
 # 构建天启桌面壳
 
-源码快照版本为 `1.0.34`。目录 `source/pideck-ayu` 保留现有构建入口。使用 Node.js 22.23.3 和 npm 11.6.2，从副本根目录运行以下 PowerShell 命令。
+源码快照版本为 `1.0.35`。目录 `source/pideck-ayu` 保留现有构建入口。使用 Node.js 22.23.3 和 npm 11.6.2，从副本根目录运行以下 PowerShell 命令。
 
 ```powershell
 $env:PIAGENT_HOME = (Get-Location).Path

@@ -12,6 +12,7 @@ import type { PiEnvironmentGuide } from "../../hooks/usePiEnvironmentGuide";
 
 export function EnvironmentDialog(props: {
 	status: PiInstallStatus | null;
+	onRestoreManagedPath?: () => void;
 	checking: boolean;
 	onClose: () => void;
 	onRecheck: () => void;
@@ -103,7 +104,16 @@ export function EnvironmentDialog(props: {
 						</div>
 					)}
 
-					{!props.checking && !installed && (
+					{!props.checking && !installed && props.onRestoreManagedPath && (
+						<div className="env-card env-status-card">
+							<strong>{t("settings.managedPiDefault")}</strong>
+							<small>{errorText || t("settings.managedPiPathHint")}</small>
+							<Button variant="secondary" onClick={props.onRestoreManagedPath}>
+								{t("settings.clearCustomPiPath")}
+							</Button>
+						</div>
+					)}
+					{!props.checking && !installed && !props.onRestoreManagedPath && (
 						<>
 							{/* 置顶提示：已装 pi 的用户直接配路径即可，不要重复走安装流程 */}
 							<div className="env-card env-already-installed-card">

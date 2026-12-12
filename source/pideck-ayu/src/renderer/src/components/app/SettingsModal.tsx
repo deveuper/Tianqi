@@ -6,6 +6,7 @@ import { settingsFocusAtom, type SettingsPaneId, type SettingsTabId } from "../.
 import { hasPendingUpdateAtom } from "../../atoms/update-atoms";
 import { workingAgentsAtom } from "../../atoms/computer-plugin-atoms";
 import { useSettingsFocus } from "./settings/useSettingsFocus.ts";
+import { piEnvironmentView } from "./settings/piEnvironmentLabel";
 import { Network, Wrench, PawPrint, Bell, Trash2, Brush, Eye, ChartColumnBig, ImageIcon, DatabaseBackup, FileCode2, SlidersHorizontal, Keyboard, X, Users, Download } from "lucide-react";
 import { workspaceIcons } from "./workspaceIcons";
 import { t, type TranslationKey } from "../../i18n";
@@ -321,6 +322,7 @@ function SettingsModalContent(props: SettingsModalProps) {
 	useSettingsFocus(activeTab, setActiveTab, persistTab, requestSystemFocusNavigation);
 	// ── 全局设置草稿：进入弹框时快照 props.settings，所有修改在 draft 上操作，保存时统一提交 ──
 	const [draftSettings, setDraftSettings] = useState<AppSettings>(() => deepClone(props.settings));
+	const piView = piEnvironmentView(props, draftSettings);
 	/** 打开弹框时的原始设置快照（磁盘基准），用于取消回退与脏检测对比。 */
 	const baseSnapshotRef = useRef<AppSettings>(deepClone(props.settings));
 	// baseSnapshotRef 是 ref（lint 规范不入 useMemo 依赖），saveAll 推进基准后 draftSettings
@@ -793,10 +795,8 @@ function SettingsModalContent(props: SettingsModalProps) {
 								<TabsContent value="updates" className="settings-panel min-w-0">
 									<Suspense fallback={<SettingsTabLoading />}>
 										<UpdatesTab
-											draft={draftSettings}
+											{...piView}
 											updateDraft={updateDraft}
-											appInfo={props.appInfo}
-											piStatus={props.piStatus}
 											piChecking={props.piChecking}
 											onCheckPi={props.onCheckPi}
 											onEnsureWslSettingsSaved={commitWslDraftFields}
@@ -889,12 +889,10 @@ function SettingsModalContent(props: SettingsModalProps) {
 								<TabsContent value="dev" className="settings-panel min-w-0">
 									<Suspense fallback={<SettingsTabLoading />}>
 										<DevTab
-											draft={draftSettings}
+											{...piView}
 											updateDraft={updateDraft}
 											isDirty={isDirty}
 											onEnsureWslSettingsSaved={commitWslDraftFields}
-											appInfo={props.appInfo}
-											piStatus={props.piStatus}
 											piChecking={props.piChecking}
 											customPiPath={props.customPiPath}
 											customPathValidating={props.customPathValidating}

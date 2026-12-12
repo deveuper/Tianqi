@@ -51,6 +51,7 @@ export const DevTab = memo(function DevTab(props: DevTabProps) {
 	const managedPiAgent = useAtomValue(managedPiAgentEditionAtom);
 	const { draft, updateDraft, isDirty } = props;
 	const piPath = props.customPiPath || props.piStatus?.command || "";
+	const managedLocal = props.appInfo.managedDistribution && !draft.wslEnabled;
 	// ── WSL 相关状态（仅 Windows + WSL 开启时拉取）──
 	const [wslUserInput, setWslUserInput] = useState(draft.wslUser);
 	const [wslDistros, setWslDistros] = useState<string[]>([]);
@@ -277,8 +278,8 @@ export const DevTab = memo(function DevTab(props: DevTabProps) {
 
 				{/* 自定义 Pi 路径 */}
 				<div id="settings-section-dev-custom-pi-path" className="setting-pi-path-panel">
-					<SettingRow title={<span>{t("settings.customPiPath")}</span>} description={t("settings.customPiPathHint")} stacked>
-						<Input type="text" value={props.customPiPath} placeholder={piPath || "D:\\mise-data\\installs\\node\\24 13 0\\pi.cmd"} disabled={props.customPathValidating} onChange={(event) => props.onCustomPathChange(event.target.value)} />
+					<SettingRow title={<span>{t("settings.customPiPath")}</span>} description={managedLocal ? t("settings.managedPiPathHint") : t("settings.customPiPathHint")} stacked>
+						<Input type="text" value={props.customPiPath} placeholder={piPath || (managedLocal ? t("settings.managedPiDefault") : "D:\\mise-data\\installs\\node\\24 13 0\\pi.cmd")} disabled={props.customPathValidating} onChange={(event) => props.onCustomPathChange(event.target.value)} />
 					</SettingRow>
 					<div className="setting-pi-path-actions">
 						<Button variant="secondary" onClick={handleValidateCustomPath} disabled={!props.customPiPath.trim() || props.customPathValidating}>

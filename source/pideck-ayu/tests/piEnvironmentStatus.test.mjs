@@ -106,6 +106,125 @@ test("missing CLI, WSL and custom path failures take precedence over version met
 	}
 });
 
+test("source drafts hide the previous result without changing the saved source or keeping the old modal path", () => {
+	const { piEnvironmentView } = loadTsCommonJs("src/renderer/src/components/app/settings/piEnvironmentLabel.ts", { stubs: { "../../../i18n": i18n } });
+	const render = fixture();
+	const opened = { customPiPath: "D:/pi.cmd", wslEnabled: false };
+	const saved = {
+		settings: { ...opened, customPiPath: "" },
+		customPiPath: "",
+		appInfo: { managedDistribution: true, piVersion: "1.7.0" },
+		piStatus: { installed: true, version: "1.7.0" },
+	};
+	const pending = render(piEnvironmentView(saved, { ...opened, wslEnabled: true }));
+	assert.equal(pending.label, "尚未检测 CLI 环境");
+	assert.equal(pending.button("更新 Pi").disabled, true);
+	assert.equal(render(piEnvironmentView({ ...saved, customPiPath: "D:/new.cmd" }, opened)).label, "尚未检测 CLI 环境");
+	assert.equal(render(piEnvironmentView(saved, opened)).label, "已找到 1.7.0");
+	assert.equal(render(piEnvironmentView({ ...saved, piStatus: null }, opened)).label, "内核版本 1.7.0 · 尚未检测 CLI 环境");
+	assert.equal(opened.customPiPath, "D:/pi.cmd");
+	assert.equal(saved.settings.wslEnabled, false);
+});
+
+test("a legacy external path is not shown as healthy when the managed runtime rejects it", () => {
+	const { piEnvironmentView } = loadTsCommonJs("src/renderer/src/components/app/settings/piEnvironmentLabel.ts", { stubs: { "../../../i18n": i18n } });
+	const settings = { customPiPath: "D:/old/pi.cmd", wslEnabled: false };
+	const cached = { installed: true, version: "2.4.1", command: settings.customPiPath };
+	const input = { settings, customPiPath: settings.customPiPath, appInfo: { managedDistribution: true }, piStatus: cached };
+	assert.equal(piEnvironmentView(input, settings).piStatus, null);
+	const failure = { installed: false, error: "unsupported" };
+	assert.equal(piEnvironmentView({ ...input, piStatus: failure }, settings).piStatus, failure);
+	assert.equal(piEnvironmentView({ ...input, appInfo: { managedDistribution: false } }, settings).piStatus, cached);
+});
+
+function piUpdateFixture(api, options = {}) {
+	const state = [];
+	let index;
+	const { usePiUpdate } = loadTsCommonJs("src/renderer/src/hooks/usePiUpdate.ts", {
+		stubs: {
+			react: {
+				useState(initial) {
+					const key = index++;
+					if (!(key in state)) state[key] = initial;
+					return [
+						state[key],
+						(value) => {
+							state[key] = value;
+						},
+					];
+				},
+				useRef: (initial) => (state[index++] ??= { current: initial }),
+				useCallback: (fn) => fn,
+				useEffect: (effect) => effect(),
+			},
+			jotai: { useSetAtom: () => () => {} },
+			"../atoms": {},
+			"../i18n": i18n,
+		},
+	});
+	return () => {
+		index = 0;
+		return usePiUpdate({ settings: {}, api, ...options });
+	};
+}
+
+test("a late CLI check cannot replace a new source or persist an obsolete installation", async () => {
+	const slow = Promise.withResolvers();
+	const switched = Promise.withResolvers();
+	const current = { installed: true, command: "managed", version: "1.7.0" };
+	const stale = { installed: false, superseded: true, searchedDirs: [] };
+	const requests = [slow.promise, switched.promise, Promise.resolve(current), Promise.resolve(stale), Promise.resolve(stale)];
+	const writes = [];
+	const api = {
+		pi: { check: () => requests.shift(), onUpdateProgress() {} },
+		settings: { update: async (patch) => writes.push(patch) },
+	};
+	const render = piUpdateFixture(api);
+	const first = render().checkPiInstallInline();
+	const second = render().refreshPiSource();
+	await render().refreshPiSource();
+	switched.resolve({ installed: false, error: "old WSL" });
+	slow.resolve({ installed: true, version: "0.87.1", command: "custom" });
+	await Promise.all([first, second]);
+	assert.equal(render().piStatus, current);
+	assert.equal(render().piChecking, false);
+	await render().checkPiInstallInline();
+	assert.equal(render().environmentDialog, false);
+	await render().checkPiInstall("startup");
+	assert.equal(render().environmentDialog, false);
+	assert.equal(render().piStatus, current);
+	assert.deepEqual(writes, []);
+});
+
+test("old update notices and failures cannot reappear after the saved Pi source changes", async () => {
+	const notices = [];
+	for (const failure of [false, true]) {
+		const pending = Promise.withResolvers();
+		const render = piUpdateFixture({ pi: { onUpdateProgress() {}, checkUpdate: () => pending.promise, check: async () => ({ installed: true, version: "1.7.0" }) } }, { showToast: (message) => notices.push(message) });
+		const check = render().checkPiCliUpdate();
+		await render().refreshPiSource();
+		if (failure) pending.reject(new Error("old source unavailable"));
+		else pending.resolve({ hasUpdate: true, currentVersion: "0.87.1", latestVersion: "1.7.0" });
+		await check;
+		assert.equal(render().piUpdateCheck, null);
+		assert.equal(render().piUpdateChecking, false);
+	}
+	assert.deepEqual(notices, []);
+});
+
+test("a successful source switch dismisses a superseded startup dialog", async () => {
+	const old = Promise.withResolvers();
+	const checks = [old.promise, Promise.resolve({ installed: true, version: "1.7.0" })];
+	const render = piUpdateFixture({ pi: { onUpdateProgress() {}, check: () => checks.shift() } });
+	const startup = render().checkPiInstall("startup");
+	assert.equal(render().environmentDialog, true);
+	await render().refreshPiSource();
+	old.resolve({ installed: false, superseded: true });
+	await startup;
+	assert.equal(render().environmentDialog, false);
+	assert.equal(render().piStatus.version, "1.7.0");
+});
+
 test("explicit checks wait for WSL settings, recover after errors and never request an update", async () => {
 	const calls = [];
 	const render = fixture({

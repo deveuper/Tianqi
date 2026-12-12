@@ -1,4 +1,5 @@
 import type { AppInfo, AppSettings, PiInstallStatus } from "../../../../../shared/types";
+import { piVersionSource } from "../../../../../shared/piVersionSource";
 import { t } from "../../../i18n";
 
 type PiEnvironmentProps = {
@@ -7,6 +8,19 @@ type PiEnvironmentProps = {
 	piStatus: PiInstallStatus | null;
 	piChecking: boolean;
 };
+
+// 自定义路径由单独的输入框校验并保存，不会同步回打开弹窗时的 draft 快照。
+export function piEnvironmentView(props: Omit<PiEnvironmentProps, "draft" | "piChecking"> & { settings: AppSettings; customPiPath: string }, draft: AppSettings) {
+	const sourceDraft = { ...draft, customPiPath: props.customPiPath };
+	const matches = piVersionSource(sourceDraft) === piVersionSource(props.settings);
+	// Older managed builds cached successful --version checks even for paths the runtime refused.
+	const unverifiedPath = props.appInfo.managedDistribution && !draft.wslEnabled && props.customPiPath.trim() && !props.appInfo.piVersion;
+	return {
+		draft: sourceDraft,
+		appInfo: matches ? props.appInfo : { ...props.appInfo, piVersion: undefined },
+		piStatus: matches && !(unverifiedPath && props.piStatus?.installed) ? props.piStatus : null,
+	};
+}
 
 export function piEnvironmentLabel({ appInfo, draft, piStatus, piChecking }: PiEnvironmentProps): string {
 	if (piChecking) return t("settings.detecting");

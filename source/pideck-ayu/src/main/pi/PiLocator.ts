@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
-import { delimiter, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { delimiter, dirname, extname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { app } from "electron";
 import type { AppSettings, PiInstallStatus } from "../../shared/types";
-import type { MainProcessTranslationKey } from "../../shared/i18n/mainProcessCopy";
+import { mainProcessT, type MainProcessTranslationKey } from "../../shared/i18n/mainProcessCopy";
 import { WSL_PI_NEGATIVE_CACHE_TTL_MS, WSL_PI_PROBE_TIMEOUT_MS, buildWslCommandMarker, buildWslPiExecArgs, buildWslPiProbeScript, isWslInteropPath, parseWslCommandMarker, parseWslPiProbeOutput, type WslPiProbeResult } from "../wsl/wslPiProbe";
 import { decodeWslOutput } from "../wsl/wslExe";
 import { buildPiProxyEnvPatch } from "../sessions/sessionProxyPolicy";
@@ -150,7 +150,7 @@ function isRunnableNodeEntry(path: string): boolean {
 
 /** Resolves the pi CLI across packaged Electron environments where shell PATH is often incomplete. */
 export class PiLocator {
-	constructor(private readonly translate: PiLocatorCopy = () => "Could not run pi CLI.") {}
+	constructor(private readonly translate: PiLocatorCopy = (key) => (key === "mainPi.managedPathRequired" || key === "mainPi.wslPathRequired" ? mainProcessT("zh-CN", key) : "Could not run pi CLI.")) {}
 
 	/**
 	 * Resolves the pi CLI across packaged Electron environments where shell PATH is often incomplete.
@@ -159,11 +159,9 @@ export class PiLocator {
 	 */
 	resolveCommand(customPath?: string, wslEnabled?: boolean, wslDistro?: string, wslUser?: string) {
 		const normalizedCustomPath = this.normalizeCustomPath(customPath);
-		// wsl:// 是显式运行目标，优先保留；普通本地路径则不能覆盖已启用的 WSL 模式，
-		// 否则设置页残留的 Windows pi.cmd 会把 Agent 静默切回宿主机。
-		if (normalizedCustomPath?.startsWith("wsl://")) return normalizedCustomPath;
+		// 已选择 WSL 时，旧的本机路径或其他发行版/用户的标记不能改变当前目标。
 		if (wslEnabled && process.platform === "win32" && wslDistro && wslUser) {
-			const wslCustomPath = this.toWslCustomPath(normalizedCustomPath, wslEnabled, wslDistro, wslUser);
+			const wslCustomPath = this.toWslCustomPath(normalizedCustomPath, wslDistro, wslUser);
 			if (wslCustomPath) return wslCustomPath;
 			// 热路径只读缓存：同步 WSL 探测会把关窗/设置点死。
 			// 即使尚未预热或探测失败，也必须保留 WSL 边界；返回裸 `pi` 的 WSL 标记，
@@ -171,9 +169,10 @@ export class PiLocator {
 			const wslCommand = this.peekCachedWslCommand(wslDistro, wslUser);
 			return wslCommand ?? buildWslCommandMarker(wslDistro, wslUser, "pi");
 		}
+		if (normalizedCustomPath?.startsWith("wsl://")) return normalizedCustomPath;
 		if (isManagedDistribution()) {
 			const runtime = resolveManagedPiRuntime();
-			if (normalizedCustomPath && resolve(normalizedCustomPath).toLowerCase() !== resolve(runtime.cli).toLowerCase()) throw new Error("本地定制版使用受管 Pi 内核；请清空自定义 Pi 路径，并通过官方 Pi 更新入口切换版本。");
+			if (normalizedCustomPath && resolve(normalizedCustomPath).toLowerCase() !== resolve(runtime.cli).toLowerCase()) throw new Error(this.translate("mainPi.managedPathRequired"));
 			return runtime.cli;
 		}
 		// 用户手动指定路径优先，适用于 npm/pnpm/yarn 全局安装、nvm/volta/asdf/mise 等极端情况。
@@ -466,16 +465,37 @@ export class PiLocator {
 		return patch ? { ...env, ...patch } : env;
 	}
 
-	/**
-	 * 验证用户手动输入的 pi 路径是否可用。
-	 * 直接对给定路径执行 --version，绕过 getCandidates 的目录扫描，
-	 * 适用于用户从终端复制完整路径（如 D:\nodejs\pi.cmd）后手动粘贴的场景。
-	 */
+	// 启动入口仍对不兼容路径抛错，检测入口把同一原因交给设置页显示。
+	private resolveForCheck(customPath?: string, wslEnabled?: boolean, wslDistro?: string, wslUser?: string): string | PiInstallStatus {
+		try {
+			return this.resolveCommand(customPath, wslEnabled, wslDistro, wslUser);
+		} catch (error) {
+			return { installed: false, command: customPath, searchedDirs: [], error: error instanceof Error ? error.message : String(error) };
+		}
+	}
+
+	/** 主动指定路径时不允许静默回退；校验和直接保存使用同一目标规则。 */
+	resolveCustomCommand(customPath: string, wslEnabled?: boolean, wslDistro?: string, wslUser?: string): string {
+		const command = this.normalizeCustomPath(customPath);
+		if (!command) throw new Error(this.translate("mainPi.pathRequired"));
+		if (wslEnabled && process.platform === "win32" && wslDistro && wslUser) {
+			const target = this.toWslCustomPath(command, wslDistro, wslUser);
+			if (!target) throw new Error(this.translate("mainPi.wslPathRequired"));
+			return target;
+		}
+		if (command.startsWith("wsl://")) {
+			if (!this.parseWslUrl(command)) throw new Error(this.translate("mainPi.invalidWslUrl"));
+			return command;
+		}
+		return isManagedDistribution() ? this.resolveCommand(command) : command;
+	}
+
 	async validateCustomPath(customPath: string, wslEnabled?: boolean, wslDistro?: string, wslUser?: string): Promise<PiInstallStatus> {
-		const normalized = this.normalizeCustomPath(customPath);
-		const command = this.toWslCustomPath(normalized, wslEnabled, wslDistro, wslUser) ?? normalized;
-		if (!command) {
-			return { installed: false, searchedDirs: [], error: this.translate("mainPi.pathRequired") };
+		let command: string;
+		try {
+			command = this.resolveCustomCommand(customPath, wslEnabled, wslDistro, wslUser);
+		} catch (error) {
+			return { installed: false, command: customPath, searchedDirs: [], error: error instanceof Error ? error.message : String(error) };
 		}
 		if (this.isUnsupportedPowerShellShim(command)) return this.unsupportedPowerShellStatus(command);
 		if (command.startsWith("wsl://")) {
@@ -483,7 +503,7 @@ export class PiLocator {
 			if (!parsed) return { installed: false, searchedDirs: [], error: this.translate("mainPi.invalidWslUrl") };
 			const status = await this.checkWslCommand(parsed.distro, parsed.user, parsed.piCommand);
 			// 设置页继续保存用户输入的 Linux 路径；下次启动由 resolveCommand 再转成 wsl:// 标记。
-			return { ...status, command: normalized };
+			return { ...status, command: this.normalizeCustomPath(customPath) };
 		}
 		if (this.isDrivelessLinuxPathOnWindows(command)) {
 			return this.linuxPathOutsideWslStatus(command, []);
@@ -493,7 +513,7 @@ export class PiLocator {
 
 	async check(customPath?: string, wslEnabled?: boolean, wslDistro?: string, wslUser?: string, options?: { forceWslProbe?: boolean }): Promise<PiInstallStatus> {
 		const normalizedCustomPath = this.normalizeCustomPath(customPath);
-		if (normalizedCustomPath && this.isUnsupportedPowerShellShim(normalizedCustomPath) && !(wslEnabled && process.platform === "win32" && wslDistro && wslUser)) {
+		if (normalizedCustomPath && this.isUnsupportedPowerShellShim(normalizedCustomPath) && !isManagedDistribution() && !(wslEnabled && process.platform === "win32" && wslDistro && wslUser)) {
 			return this.unsupportedPowerShellStatus(normalizedCustomPath, this.getSearchDirs());
 		}
 		// 设置页检测可以等 WSL 探测：缓存未命中时先异步探测，再 resolve，避免热路径同步子进程。
@@ -503,7 +523,8 @@ export class PiLocator {
 		// 状态检测是异步入口：先预热登录 shell PATH（macOS/Linux GUI 启动拿不到
 		// 终端 PATH 时靠它找到 brew/nvm 里的 pi），再读 getSearchDirs 快照。
 		await this.warmLoginShellPath();
-		const command = this.resolveCommand(customPath, wslEnabled, wslDistro, wslUser);
+		const command = this.resolveForCheck(customPath, wslEnabled, wslDistro, wslUser);
+		if (typeof command !== "string") return command;
 		const searchedDirs = this.getSearchDirs();
 
 		if (command.startsWith("wsl://")) {
@@ -613,12 +634,15 @@ export class PiLocator {
 		};
 	}
 
-	/** 用户粘贴的 Linux 绝对路径在 WSL 模式下包装成内部 wsl:// 标记。双斜杠保留命令自身的首 `/`。 */
-	private toWslCustomPath(command: string, wslEnabled?: boolean, wslDistro?: string, wslUser?: string): string | null {
-		if (!command || !wslEnabled || process.platform !== "win32" || !wslDistro || !wslUser || !command.startsWith("/") || isWslInteropPath(command)) {
-			return null;
-		}
-		return buildWslCommandMarker(wslDistro, wslUser, command);
+	/** 只接受当前 WSL 目标。Windows、UNC 和通过 /mnt 访问宿主机的路径均不能作为 Linux 入口。 */
+	private toWslCustomPath(command: string, wslDistro: string, wslUser: string): string | null {
+		if (!command) return null;
+		const marker = command.startsWith("/") ? buildWslCommandMarker(wslDistro, wslUser, command) : command;
+		const parsed = this.parseWslUrl(marker);
+		if (!parsed || parsed.distro !== wslDistro || parsed.user !== wslUser) return null;
+		const path = parsed.piCommand;
+		if (path.startsWith("//") || /^\/[A-Za-z]:/.test(path) || path.includes("\\") || path.includes("\0") || isWslInteropPath(posix.normalize(path))) return null;
+		return marker;
 	}
 
 	private unsupportedPowerShellStatus(command: string, searchedDirs: string[] = []): PiInstallStatus {

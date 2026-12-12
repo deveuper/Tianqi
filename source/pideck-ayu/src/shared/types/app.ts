@@ -10,6 +10,8 @@ export type PiCommand = {
 
 export type PiInstallStatus = {
 	installed: boolean;
+	/** 来源或检测请求已变化，丢弃旧结果，不展示为未安装。 */
+	superseded?: boolean;
 	command?: string;
 	version?: string;
 	searchedDirs: string[];

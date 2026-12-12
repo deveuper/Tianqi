@@ -15,7 +15,7 @@ export const ProcessSummaryToggle = memo(function ProcessSummaryToggle(props: { 
 
 	const parts: string[] = [];
 	if (props.summary.toolCount > 0) {
-		parts.push(t("activity.executionToolCount", { count: props.summary.toolCount }));
+		parts.push(props.summary.toolCount === 1 ? t("activity.executionToolSingle") : t("activity.executionToolCount", { count: props.summary.toolCount }));
 	}
 	if (props.summary.thinkingCount > 0) {
 		parts.push(t("activity.executionThinkingCount", { count: props.summary.thinkingCount }));
