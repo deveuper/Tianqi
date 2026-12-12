@@ -129,7 +129,7 @@ type SettingsModalProps = {
 	onCustomPathChange: (path: string) => void;
 	onValidateCustomPath: () => void;
 	onClearCustomPath: () => void;
-	onCheckPi: () => void;
+	onCheckPi: () => Promise<void> | void;
 	onTestPiProxy: () => void;
 	onCheckUpdate: () => void;
 	/** 未自动下载时的手动下载（electron-updater downloadUpdate）。 */
@@ -797,6 +797,9 @@ function SettingsModalContent(props: SettingsModalProps) {
 											updateDraft={updateDraft}
 											appInfo={props.appInfo}
 											piStatus={props.piStatus}
+											piChecking={props.piChecking}
+											onCheckPi={props.onCheckPi}
+											onEnsureWslSettingsSaved={commitWslDraftFields}
 											piUpdateChecking={props.piUpdateChecking}
 											onCheckPiUpdate={props.onCheckPiUpdate}
 											piUpdating={props.piUpdating}

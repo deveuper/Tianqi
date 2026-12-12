@@ -1,14 +1,14 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useAtomValue } from "jotai";
 import { Edit, Play, Plus, Trash2 } from "lucide-react";
-import { automationRunningTaskIdsAtom, automationRunsAtom, automationTasksAtom } from "../../atoms/automation-atoms";
+import { automationActiveRunsAtom, automationRunsAtom, automationTasksAtom } from "../../atoms/automation-atoms";
 import { projectInventoryAtom } from "../../atoms/project-atoms";
 import { desktopApi } from "../../desktopApi";
 import { t } from "../../i18n";
 import { showNotice } from "../../utils/notice";
 import { Badge } from "../ui-shadcn/badge";
 import { Button } from "../ui-shadcn/button";
-import { ConfirmDialog } from "../ui-shadcn/ConfirmDialog";
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "../ui-shadcn/alert-dialog";
 import { Switch } from "../ui-shadcn/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui-shadcn/table";
 import type { AutomationRun, AutomationTask, AutomationTaskSummary } from "../../../../shared/types";
@@ -19,6 +19,8 @@ interface AutomationTaskListProps {
 	onEditTask: (task: AutomationTask) => void;
 	onCreateTask: () => void;
 }
+
+type TaskAction = "toggle" | "runNow" | "deleteTask" | "submitted";
 
 function formatTime(timestamp?: number): string {
 	if (!timestamp) return "-";
@@ -72,13 +74,17 @@ function runStatusTone(status: AutomationRun["status"]): string {
  */
 export function AutomationTaskList({ projectId, onEditTask, onCreateTask }: AutomationTaskListProps) {
 	const allTasks = useAtomValue(automationTasksAtom);
-	const runningTaskIds = useAtomValue(automationRunningTaskIdsAtom);
+	const activeRuns = useAtomValue(automationActiveRunsAtom);
+	const activeByTask = useMemo(() => new Map(activeRuns.map((run) => [run.taskId, run])), [activeRuns]);
 	const runs = useAtomValue(automationRunsAtom);
 	const projects = useAtomValue(projectInventoryAtom);
 	const tasks = useMemo(() => (projectId ? allTasks.filter((task) => task.projectId === projectId) : allTasks), [allTasks, projectId]);
 
 	const [deletingTask, setDeletingTask] = useState<AutomationTaskSummary | null>(null);
-	const [triggeringTaskIds, setTriggeringTaskIds] = useState<Set<string>>(new Set());
+	const [deleteError, setDeleteError] = useState("");
+	const inFlight = useRef(new Map<string, TaskAction>());
+	const [pending, setPending] = useState(new Map<string, TaskAction>());
+	const isDeleting = !!deletingTask && pending.get(deletingTask.id) === "deleteTask";
 
 	const projectMap = useMemo(() => new Map(projects.map((project) => [project.id, project.name])), [projects]);
 	const latestRunByTaskId = useMemo(() => {
@@ -89,41 +95,51 @@ export function AutomationTaskList({ projectId, onEditTask, onCreateTask }: Auto
 		return result;
 	}, [runs]);
 
-	const handleToggleEnable = async (task: AutomationTaskSummary, enabled: boolean) => {
+	// 同步拦截 React 更新按钮前的重复事件。每个任务独立，其他行仍可操作。
+	const act = async (task: AutomationTaskSummary, action: Exclude<TaskAction, "submitted">, execute: () => Promise<void>) => {
+		if (inFlight.current.has(task.id) || (action === "runNow" && activeByTask.has(task.id))) return;
+		inFlight.current.set(task.id, action);
+		setPending(new Map(inFlight.current));
 		try {
-			await desktopApi.automation.updateTask(task.id, { enabled });
-			showNotice(t("automation.taskSaved"), 2000);
+			await execute();
 		} catch (error) {
-			showNotice(error instanceof Error ? error.message : String(error), 3000);
-		}
-	};
-
-	const handleRunNow = async (task: AutomationTaskSummary) => {
-		setTriggeringTaskIds((current) => new Set(current).add(task.id));
-		try {
-			await desktopApi.automation.runNow(task.id);
-			showNotice(t("automation.runStarted"), 2500);
-		} catch (error) {
-			showNotice(error instanceof Error ? error.message : String(error), 3500);
+			const message = t("automation.actionFailed", { action: t(`automation.${action}`), error: error instanceof Error ? error.message : String(error) });
+			if (action === "deleteTask") setDeleteError(message);
+			else showNotice(message, 4000, "error", task.name);
 		} finally {
-			setTriggeringTaskIds((current) => {
-				const next = new Set(current);
-				next.delete(task.id);
-				return next;
-			});
+			inFlight.current.delete(task.id);
+			setPending(new Map(inFlight.current));
 		}
 	};
 
-	const handleConfirmDelete = async () => {
-		if (!deletingTask) return;
-		try {
-			await desktopApi.automation.deleteTask(deletingTask.id);
-			showNotice(t("automation.taskDeleted"), 2000);
+	const handleToggleEnable = (task: AutomationTaskSummary, enabled: boolean) =>
+		act(task, "toggle", async () => {
+			const updated = await desktopApi.automation.updateTask(task.id, { enabled });
+			showNotice(t(updated.enabled ? "automation.enabled" : "automation.disabled"), 2000, "info", task.name);
+		});
+
+	const handleRunNow = (task: AutomationTaskSummary) =>
+		act(task, "runNow", async () => {
+			const run = await desktopApi.automation.runNow(task.id);
+			if (run.status === "queued" || run.status === "starting" || run.status === "running") {
+				showNotice(t("automation.runSubmitted"), 2500, "info", task.name);
+				// 接收确认可能早于运行快照。只覆盖双击间隔，快照丢失也不会永久锁住按钮。
+				inFlight.current.set(task.id, "submitted");
+				setPending(new Map(inFlight.current));
+				await new Promise((resolve) => setTimeout(resolve, 650));
+				return;
+			}
+			const label = run.skippedReason === "task-already-running" ? t("automation.runSkippedBusy") : runStatusLabel(run.status);
+			showNotice(label, 3500, run.status === "succeeded" ? "info" : run.status === "skipped" ? "warning" : "error", task.name);
+		});
+
+	const handleConfirmDelete = (task: AutomationTaskSummary) =>
+		act(task, "deleteTask", async () => {
+			setDeleteError("");
+			const deleted = await desktopApi.automation.deleteTask(task.id);
+			showNotice(t(deleted ? "automation.taskDeleted" : "automation.taskMissing"), 2500, deleted ? "info" : "warning", task.name);
 			setDeletingTask(null);
-		} catch (error) {
-			showNotice(error instanceof Error ? error.message : String(error), 3500);
-		}
-	};
+		});
 
 	if (tasks.length === 0) {
 		return (
@@ -162,8 +178,11 @@ export function AutomationTaskList({ projectId, onEditTask, onCreateTask }: Auto
 					</TableHeader>
 					<TableBody>
 						{tasks.map((task) => {
-							const isRunning = runningTaskIds.has(task.id);
-							const isTriggering = triggeringTaskIds.has(task.id);
+							const active = activeByTask.get(task.id);
+							const action = pending.get(task.id);
+							const busy = !!action;
+							const isTriggering = action === "runNow";
+							const progress = isTriggering ? t("automation.submitting") : action === "toggle" ? t("common.saving") : action === "deleteTask" ? t("common.deleting") : active ? runStatusLabel(active.status) : action === "submitted" ? t("automation.submitted") : null;
 							const latestRun = latestRunByTaskId.get(task.id);
 							const schedule = task.schedule.type === "cron" ? task.schedule.expression : t("automation.manualTrigger");
 
@@ -196,8 +215,8 @@ export function AutomationTaskList({ projectId, onEditTask, onCreateTask }: Auto
 										</span>
 									</TableCell>
 									<TableCell>
-										<Badge className={`h-5 border px-1.5 text-[10px] font-normal ${isRunning ? "animate-pulse border-sky-500/30 bg-sky-500/15 text-sky-500" : task.enabled ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-500" : "border-border bg-muted/50 text-muted-foreground"}`}>
-											{isRunning ? t("automation.running") : task.enabled ? t("automation.enabled") : t("automation.disabled")}
+										<Badge role="status" className={`h-5 border px-1.5 text-[10px] font-normal ${progress ? "animate-pulse border-sky-500/30 bg-sky-500/15 text-sky-500" : task.enabled ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-500" : "border-border bg-muted/50 text-muted-foreground"}`}>
+											{progress ?? (task.enabled ? t("automation.enabled") : t("automation.disabled"))}
 										</Badge>
 									</TableCell>
 									<TableCell className="text-[11px] text-muted-foreground">{task.nextRunAt ? formatTime(task.nextRunAt) : t("automation.manualTrigger")}</TableCell>
@@ -213,14 +232,26 @@ export function AutomationTaskList({ projectId, onEditTask, onCreateTask }: Auto
 									</TableCell>
 									<TableCell>
 										<div className="flex items-center justify-end gap-1">
-											<Switch checked={task.enabled} onCheckedChange={(checked) => handleToggleEnable(task, checked)} aria-label={task.enabled ? t("automation.enabled") : t("automation.disabled")} />
-											<Button type="button" variant="ghost" size="icon-sm" className="size-7 text-emerald-500 hover:bg-emerald-500/10 hover:text-emerald-500" disabled={isRunning || isTriggering} title={t("automation.runNow")} aria-label={t("automation.runNow")} onClick={() => handleRunNow(task)}>
-												<Play className="size-3.5" />
+											<Switch checked={task.enabled} disabled={busy} aria-busy={action === "toggle"} onCheckedChange={(checked) => handleToggleEnable(task, checked)} aria-label={`${t("automation.toggle")} · ${task.name}`} />
+											<Button type="button" variant="ghost" size="icon-sm" className="size-7 text-emerald-500 hover:bg-emerald-500/10 hover:text-emerald-500" disabled={!!active || busy} aria-busy={isTriggering} title={t("automation.runNow")} aria-label={t("automation.runNow")} onClick={() => handleRunNow(task)}>
+												{isTriggering ? <span aria-hidden="true" className="size-3.5 animate-pideck-spin rounded-full border-2 border-current border-t-transparent" /> : <Play className="size-3.5" />}
 											</Button>
-											<Button type="button" variant="ghost" size="icon-sm" className="size-7 text-muted-foreground hover:bg-muted hover:text-foreground" title={t("automation.editTask")} aria-label={t("automation.editTask")} onClick={() => onEditTask(task)}>
+											<Button type="button" variant="ghost" size="icon-sm" disabled={busy} className="size-7 text-muted-foreground hover:bg-muted hover:text-foreground" title={t("automation.editTask")} aria-label={t("automation.editTask")} onClick={() => onEditTask(task)}>
 												<Edit className="size-3.5" />
 											</Button>
-											<Button type="button" variant="ghost" size="icon-sm" className="size-7 text-muted-foreground hover:bg-destructive/10 hover:text-destructive" title={t("automation.deleteTask")} aria-label={t("automation.deleteTask")} onClick={() => setDeletingTask(task)}>
+											<Button
+												type="button"
+												variant="ghost"
+												size="icon-sm"
+												disabled={busy}
+												className="size-7 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+												title={t("automation.deleteTask")}
+												aria-label={t("automation.deleteTask")}
+												onClick={() => {
+													setDeleteError("");
+													setDeletingTask(task);
+												}}
+											>
 												<Trash2 className="size-3.5" />
 											</Button>
 										</div>
@@ -232,7 +263,32 @@ export function AutomationTaskList({ projectId, onEditTask, onCreateTask }: Auto
 				</Table>
 			</div>
 
-			{deletingTask && <ConfirmDialog title={t("automation.deleteTask")} message={t("automation.deleteConfirm", { name: deletingTask.name })} confirmLabel={t("automation.delete")} danger onConfirm={handleConfirmDelete} onCancel={() => setDeletingTask(null)} />}
+			{deletingTask && (
+				<AlertDialog
+					open
+					onOpenChange={(open) => {
+						if (!open && !inFlight.current.has(deletingTask.id)) setDeletingTask(null);
+					}}
+				>
+					<AlertDialogContent aria-busy={isDeleting}>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{t("automation.deleteTask")}</AlertDialogTitle>
+							<AlertDialogDescription>{t("automation.deleteConfirm", { name: deletingTask.name })}</AlertDialogDescription>
+						</AlertDialogHeader>
+						{deleteError && (
+							<p role="alert" className="break-words text-xs text-destructive">
+								{deleteError}
+							</p>
+						)}
+						<AlertDialogFooter>
+							<AlertDialogCancel disabled={isDeleting}>{t("common.cancel")}</AlertDialogCancel>
+							<Button type="button" variant="destructive" disabled={isDeleting} aria-busy={isDeleting} loading={isDeleting} onClick={() => handleConfirmDelete(deletingTask)}>
+								{isDeleting ? t("common.deleting") : t("automation.delete")}
+							</Button>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				</AlertDialog>
+			)}
 		</div>
 	);
 }

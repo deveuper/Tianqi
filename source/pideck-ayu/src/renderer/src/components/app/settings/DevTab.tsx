@@ -6,6 +6,7 @@ import { Button } from "../../ui-shadcn/button";
 import { Input } from "../../ui-shadcn/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../ui-shadcn/select";
 import { SettingsSection } from "./SettingsStorageTab";
+import { piEnvironmentLabel } from "./piEnvironmentLabel";
 import { DirtyMarker, SettingRow, SettingSwitchRow } from "./SettingRows";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { CatalogSection } from "./CatalogSection";
@@ -139,15 +140,7 @@ export const DevTab = memo(function DevTab(props: DevTabProps) {
 						<span className={"pi-status-dot " + (props.piStatus?.installed ? "online" : "offline")} />
 						<div className="setting-pi-status-text">
 							<strong>Pi CLI</strong>
-							<span>
-								{props.piStatus
-									? props.piStatus.installed
-										? t("settings.foundPi", {
-												version: props.piStatus.version ?? "pi",
-											})
-										: t("settings.piMissing")
-									: t("settings.piCliAvailable")}
-							</span>
+							<span aria-live="polite">{piEnvironmentLabel(props)}</span>
 							{piPath && <span className="setting-path">{piPath}</span>}
 							{props.piStatus && !props.piStatus.installed && props.piStatus.error && <span className="setting-status error">{props.piStatus.error}</span>}
 						</div>

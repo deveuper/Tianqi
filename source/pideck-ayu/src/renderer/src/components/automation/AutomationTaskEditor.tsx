@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAtomValue } from "jotai";
 import { ChevronDown, Sparkles, X } from "lucide-react";
 import { projectInventoryAtom } from "../../atoms/project-atoms";
@@ -90,6 +90,8 @@ export function AutomationTaskEditor({ task, defaultProjectId, lockProject = fal
 	const [cronPreviews, setCronPreviews] = useState<number[]>([]);
 	const [cronError, setCronError] = useState<string | null>(null);
 	const [isSubmitting, setIsSubmitting] = useState(false);
+	const submitting = useRef(false);
+	const [submitError, setSubmitError] = useState("");
 
 	// Project inventory may arrive after the editor mounts. Project-scoped creation
 	// must retain its explicit owner rather than falling back to the first project.
@@ -189,6 +191,8 @@ export function AutomationTaskEditor({ task, defaultProjectId, lockProject = fal
 
 	const handleSubmit = async (e: React.FormEvent) => {
 		e.preventDefault();
+		if (submitting.current) return;
+		setSubmitError("");
 		if (!name.trim()) {
 			showNotice(t("automation.namePlaceholder"), 2000);
 			return;
@@ -206,6 +210,7 @@ export function AutomationTaskEditor({ task, defaultProjectId, lockProject = fal
 			return;
 		}
 
+		submitting.current = true;
 		setIsSubmitting(true);
 		try {
 			const timeoutMinNum = timeoutMinutes.trim() ? Number(timeoutMinutes) : undefined;
@@ -266,8 +271,9 @@ export function AutomationTaskEditor({ task, defaultProjectId, lockProject = fal
 			showNotice(t("automation.taskSaved"), 2000);
 			onSave();
 		} catch (error) {
-			showNotice(error instanceof Error ? error.message : String(error), 3500);
+			setSubmitError(t("automation.actionFailed", { action: t("automation.saveTask"), error: error instanceof Error ? error.message : String(error) }));
 		} finally {
+			submitting.current = false;
 			setIsSubmitting(false);
 		}
 	};
@@ -436,6 +442,11 @@ export function AutomationTaskEditor({ task, defaultProjectId, lockProject = fal
 				</div>
 			</div>
 
+			{submitError && (
+				<p className="break-words text-xs text-destructive" role="alert">
+					{submitError}
+				</p>
+			)}
 			<div className="flex items-center justify-between border-t border-border/40 pt-2">
 				<div className="flex items-center gap-2">
 					<Switch id="task-enabled" checked={enabled} onCheckedChange={setEnabled} />
@@ -448,8 +459,8 @@ export function AutomationTaskEditor({ task, defaultProjectId, lockProject = fal
 					<Button type="button" variant="ghost" size="sm" className="h-8 text-xs" onClick={onCancel} disabled={isSubmitting}>
 						{t("automation.cancel")}
 					</Button>
-					<Button type="submit" size="sm" className="h-8 text-xs" disabled={isSubmitting || !!cronError}>
-						{t("automation.saveTask")}
+					<Button type="submit" size="sm" className="h-8 text-xs" loading={isSubmitting} aria-busy={isSubmitting} disabled={isSubmitting || !!cronError}>
+						{isSubmitting ? t("common.saving") : t("automation.saveTask")}
 					</Button>
 				</div>
 			</div>

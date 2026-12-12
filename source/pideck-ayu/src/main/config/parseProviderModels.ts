@@ -1,9 +1,7 @@
 /**
  * 解析 provider `/models` 响应（与 dsh-web llm-pi-ai/discovery.readListing 对齐）。
  *
- * 容量只在端点真正给出时保留：context_window / context_length（Gemini 的
- * inputTokenLimit、Kimi unified limit.context 也算 listing 已返回）；max_output_tokens / max_tokens /
- * outputTokenLimit。缺字段不猜默认值——后续由 pi-ai 目录补，再缺就空着。
+ * 只保留供应商实际声明的容量。先处理同一限制的不同字段名，再由目录补空。
  *
  * 推理能力声明（reasoning / input / thinkingLevelMap）同样只在端点实报时保留：
  * 自家 pi-ai 等网关会在 /models 直接下发这些字段，自适应模板以端点实报优先。
@@ -68,19 +66,14 @@ function nonEmptyString(...candidates: readonly unknown[]): string | undefined {
 	return undefined;
 }
 
-/** 多个候选里取第一个正整数容量（dsh discovery.capacity） */
-function capacity(...candidates: readonly unknown[]): number | undefined {
+// 逐个过滤，避免第一个字段里的非法哨兵值遮住后面的有效值。
+function capacity(candidates: readonly unknown[], ceiling = Number.MAX_SAFE_INTEGER): number | undefined {
 	for (const candidate of candidates) {
 		const value = positiveInt(candidate);
-		if (value != null) return value;
+		if (value !== undefined && value <= ceiling) return value;
 	}
 	return undefined;
 }
-
-/**
- * @param body 端点 JSON
- * @param apiType 已规范化的 api（如 google-generative-ai）；用于剥 Gemini `models/` 前缀
- */
 
 /** 保留端点声明的完整输入模态（text/image），其余值一律丢弃 */
 function declaredInput(value: unknown): Array<"text" | "image"> | undefined {
@@ -106,8 +99,10 @@ export function parseProviderModelsResponse(body: unknown, apiType?: string): Fe
 		const name = nonEmptyString(model.displayName, model.display_name, typeof model.name === "string" ? model.name.replace(/^models\//, "") : undefined);
 		const topProvider = record(model.top_provider);
 		const capabilities = record(model.capabilities);
-		const contextWindow = capacity(model.context_window, model.context_length, model.inputTokenLimit, model.contextWindow, model.max_input_tokens, topProvider.context_length, record(model.limit).context);
-		const maxTokens = capacity(model.max_output_tokens, model.max_tokens, model.outputTokenLimit, model.maxTokens, topProvider.max_completion_tokens);
+		// Gemini 等端点可以分别声明输入和输出上限，只有明确的总窗口才限制输出。
+		const totalWindow = capacity([model.context_window, model.context_length, model.contextWindow, topProvider.context_length, record(model.limit).context]);
+		const contextWindow = totalWindow ?? capacity([model.inputTokenLimit, model.input_token_limit, model.max_input_tokens]);
+		const maxTokens = capacity([model.max_output_tokens, model.maxOutputTokens, model.max_completion_tokens, model.maxCompletionTokens, model.outputTokenLimit, model.output_token_limit, model.max_tokens, model.maxTokens, topProvider.max_completion_tokens], totalWindow);
 		// 自家 pi-ai / 网关可在 /models 实报推理与思考档位声明（camelCase，与 FetchedModel 对齐）。
 		// 端点实报优先级高于 bundled catalog 模板（mergeAdaptiveModelTemplate 中体现），
 		// 这里必须完整保留，不能只留容量字段。

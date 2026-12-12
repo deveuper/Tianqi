@@ -2,6 +2,15 @@
   "version": 1,
   "announcements": [
     {
+      "id": "deve-release-1-0-34",
+      "title": "派天启 1.0.34 · 环境检测与用量刷新",
+      "body": "在「设置 → 更新」可一键检测环境。默认受管安装在没有检测缓存时会显示 Pi 核心版本和「尚未检测」，此时还不能确定命令行是否可用。随包 Pi 仍为 1.7.0，不会自动升级。\n\n开启用量自动刷新并打开面板后，派天启会按设定间隔持续查询。间隔为 0 时不轮询。导入模型时可识别更多上限字段，Gemini 单独声明的输入与输出上限会分别保留。手动运行定时任务时会提示已排队或已跳过，并防止重复点击。\n\n退出时会取消受管内置资源的只读上游检查，减少因此产生的等待。其他原因造成的退出延迟仍可能发生。\n\nWindows x64 安装版与便携版均未签名。请比对同名 SHA-256 文件，安装或解压到新空目录。保留旧目录和 data，新目录不会自动迁移资料。\n\n上游采样截至北京时间 2026 年 12 月 12 日 23:30 前，实际发布时间以 GitHub Release 为准。\n\n[下载与校验文件](https://github.com/deveuper/Tianqi/releases/tag/v1.0.34) · [完整更新说明](https://deveuper.github.io/release-notes/pai-tianqi-1.0.34.html) · [鸣谢与待审核内容](https://deveuper.github.io/Pi-DeveAgent/references.html#review)",
+      "level": "info",
+      "category": "notice",
+      "publishedAt": "2026-12-12T23:45:00+08:00",
+      "effectiveUntil": "2027-03-12T23:45:00+08:00"
+    },
+    {
       "id": "deve-release-1-0-33",
       "title": "派天启 1.0.33 · 更新检查与语音修复",
       "body": "在「设置 → 更新」里可打开派天启的 GitHub 发行页，也可查看本地版本记录。安装目录中的「检查桌面更新.cmd」只查询版本。受管内置扩展与技能可比对上游或恢复本地版本，避免远程更新覆盖随包适配。\n\n修复全零录音被离线语音识别成文字的问题。公开仓库补充了语音、资源搜索、Windows 操作授权的适配源码与测试。跨工具断电恢复去重、长期缓存与实际计费仍待验证。\n\nWindows x64 安装版和便携版均未签名。请先核对同名 SHA-256 文件，安装或解压到新空目录，保留旧目录与 data。新目录不会自动迁移账号或会话。\n\n[下载与校验文件](https://github.com/deveuper/Tianqi/releases/tag/v1.0.33) · [完整更新说明](https://deveuper.github.io/release-notes/pai-tianqi-1.0.33.html) · [鸣谢与待审核内容](https://deveuper.github.io/Pi-DeveAgent/references.html#review)",

@@ -2,11 +2,7 @@
  * Provider 用量查询 hook：atoms（provider-usage-atoms）之上的取数副作用层。
  *
  * 自动查询纪律：
- * - 是否查询由每个 provider 徽章里的开关决定（usage-probes.json 的 enabled）：
- *   显式 false → 不查；显式 true / 内置识别 / 已配模板 → 查；
- * - 状态表尚未回来时不抢发（等状态表），状态表已就绪但该 provider 不在表里 → 按开处理
- *   （与历史行为一致，避免圆球面板/选择器对表外 provider 永远不查）；
- * - 新鲜期 = 主进程返回的 intervalMinutes（默认 5 分钟）；
+ * - 自动查询要求状态表里 enabled=true。已保存的间隔优先于旧查询结果。
  * - interval = 0：该 provider 不轮询，且已查过的条目不自动重查；
  * - 手动刷新（useProviderUsageRefresh）永远直接发请求，不看新鲜期。
  *
@@ -14,7 +10,7 @@
  */
 import { useCallback, useEffect, useRef } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
-import type { ProviderUsageResult, UsageProbeBackend, UsageProbeProviderState, UsageProbeStatesResult } from "../../../shared/types/providerUsage";
+import type { ProviderUsageResult, UsageProbeBackend, UsageProbeProviderState } from "../../../shared/types/providerUsage";
 import { normalizeDshDeepseekProvider } from "../../../shared/dshProviderNames";
 import { desktopApi } from "../desktopApi";
 import {
@@ -81,7 +77,31 @@ export function useProviderUsageState(provider: string | undefined, backend: Usa
 }
 
 /** 状态表模块级去重：同一 (backend, provider 列表签名) 只发一次 IPC，多张卡片共享结果。 */
-const statesInFlight = new Map<string, Promise<UsageProbeStatesResult>>();
+const statesInFlight = new Map<string, Promise<void>>();
+
+function loadProbeStates(backend: UsageProbeBackend, providerKey: string, merge: (states: Record<string, UsageProbeProviderState>) => void, force = false): Promise<void> {
+	// Pi 的枚举是全量的，多张卡片共用一次请求。保存配置后强制重读，旧响应不再写回。
+	const signature = backend === "pi" ? "pi" : `dsh|${providerKey}`;
+	const existing = statesInFlight.get(signature);
+	if (existing && !force) return existing;
+	const providers = backend === "pi" || !providerKey ? [] : providerKey.split("\n");
+	const pending: Promise<void> = desktopApi.config
+		.listUsageProbeStates({ providers, backend })
+		.then(
+			(result) => {
+				if (statesInFlight.get(signature) !== pending) return;
+				const entries: Record<string, UsageProbeProviderState> = {};
+				for (const [name, state] of Object.entries(result.providers)) entries[usageCacheKey(name, backend)] = state;
+				merge(entries);
+			},
+			() => undefined,
+		)
+		.finally(() => {
+			if (statesInFlight.get(signature) === pending) statesInFlight.delete(signature);
+		});
+	statesInFlight.set(signature, pending);
+	return pending;
+}
 
 /**
  * 批量拉取 provider 用量状态（徽章开关 / 启动预热选源）。
@@ -97,23 +117,10 @@ export function useProviderUsageStatesLoader(providers: string[], backend: Usage
 	// 用字符串签名做依赖：调用方每次渲染传新数组也不会重跑 effect。
 	const providerKey = providers.join("\n");
 	useEffect(() => {
-		// pi 链路一律请求「全量」（主进程按 models.json + auth.json + 已配置项枚举）：
-		// 签名与 backend 同名，多张卡片/多个消费点共享同一次 IPC，不会按卡片扇出。
-		// dsh 链路必须带卡片 provider 名（主进程不枚举 DSH settings.yaml），按列表签名去重。
-		const list = backend === "pi" ? [] : providerKey ? providerKey.split("\n") : [];
-		const signature = backend === "pi" ? "pi" : `dsh|${providerKey}`;
 		let cancelled = false;
 		markStatus(backend, "loading");
-		const pending = statesInFlight.get(signature) ?? desktopApi.config.listUsageProbeStates({ providers: list, backend }).catch(() => ({ providers: {}, errors: [] }));
-		statesInFlight.set(signature, pending);
-		void pending.then((result) => {
-			// 卸载后仍写 atoms 无害（状态是跨组件共享的），但标记状态要避免覆盖后一次加载。
+		void loadProbeStates(backend, providerKey, merge).then(() => {
 			if (!cancelled) markStatus(backend, "ready");
-			const entries: Record<string, UsageProbeProviderState> = {};
-			for (const [name, state] of Object.entries(result.providers)) {
-				entries[usageCacheKey(name, backend)] = state;
-			}
-			merge(entries);
 		});
 		return () => {
 			cancelled = true;
@@ -124,19 +131,14 @@ export function useProviderUsageStatesLoader(providers: string[], backend: Usage
 /**
  * 重拉指定 provider 的状态（用量查询弹窗保存后调）：徽章的开关态/间隔来自状态表，
  * 保存只写了 usage-probes.json，必须回读一次才能让徽章立即从「未启用」变「查询中」。
- * 只请求该 provider（pi 侧主进程仍全量解析，dsh 侧只回名单内），开销与一次刷新同级。
+ * 按后端刷新，避免旧的全量请求覆盖刚保存的开关。
  */
 export function useRefreshProviderUsageState(): (provider: string, backend?: UsageProbeBackend) => Promise<void> {
 	const merge = useSetAtom(mergeProviderUsageStatesAtom);
 	return useCallback(
 		async (provider: string, backend: UsageProbeBackend = "pi") => {
 			if (!provider) return;
-			const result = await desktopApi.config.listUsageProbeStates({ providers: [provider], backend }).catch(() => ({ providers: {}, errors: [] }));
-			const entries: Record<string, UsageProbeProviderState> = {};
-			for (const [name, state] of Object.entries(result.providers)) {
-				entries[usageCacheKey(name, backend)] = state;
-			}
-			merge(entries);
+			await loadProbeStates(backend, provider, merge, true);
 		},
 		[merge],
 	);
@@ -160,44 +162,30 @@ export function useProviderUsageEntry(provider: string | undefined, backend: Usa
 	const resolve = useSetAtom(resolveProviderUsageAtom);
 	// provider 级开关：未显式开启（状态未到或 enabled=false）一律不自动查。
 	const queryEnabled = state?.enabled === true;
-	// 生效间隔：已查到结果用配置值（0 = 该 provider 不轮询）；未查到用状态表/默认值。
-	const intervalMinutes = entry.result?.intervalMinutes ?? state?.intervalMinutes ?? USAGE_PROBE_DEFAULT_INTERVAL_MINUTES;
+	const intervalMinutes = state?.intervalMinutes ?? entry.result?.intervalMinutes ?? USAGE_PROBE_DEFAULT_INTERVAL_MINUTES;
+	const { fetchedAt, status } = entry;
 	useEffect(() => {
-		if (!provider || !cacheKey || !queryEnabled) return;
-		// 走新鲜期（从未查过或已过 interval 才发）。
-		if (
-			shouldAutoFetchProviderUsage({
-				reason: "mount",
-				entry,
-				intervalMinutes,
-			})
-		) {
+		if (!provider || !cacheKey || !queryEnabled || status === "loading") return;
+		const request = () => {
 			begin(cacheKey);
 			startFetch(provider, cacheKey, resolve, backend);
-		}
-		// 依赖只用 fetchedAt 而非整个 entry：begin() 会把 status 改成 loading，
-		// 若订整个对象会在首查发出后立刻重跑 effect（inFlight 能挡住 HTTP，但仍多一次 begin）。
-	}, [provider, cacheKey, entry.fetchedAt, intervalMinutes, queryEnabled, begin, resolve, backend]);
-
-	// 自动轮询：开关开 + 间隔 > 0 才排下一次刷新。
-	// 挂载在哪个消费面板就轮询哪个（圆球面板/模型选择器展开区/配置卡片），不后台刷全部供应商。
-	useEffect(() => {
-		if (!provider || !cacheKey || !queryEnabled) return;
-		if (
-			!shouldAutoFetchProviderUsage({
-				reason: "poll",
-				entry,
-				intervalMinutes,
-			})
-		) {
+		};
+		// 首次挂载或已经过期就立即查询。每次完成（含失败或手动刷新）会更新
+		// fetchedAt，重新计算剩余时间。慢请求在途时不留计时器。
+		if (fetchedAt === null) {
+			request();
 			return;
 		}
-		const timer = window.setTimeout(() => {
-			begin(cacheKey);
-			startFetch(provider, cacheKey, resolve, backend);
-		}, intervalMinutes * 60_000);
+		if (!Number.isFinite(intervalMinutes) || intervalMinutes <= 0) return;
+		const interval = intervalMinutes * 60_000;
+		const remaining = interval - Math.max(0, Date.now() - fetchedAt);
+		if (remaining <= 0) {
+			request();
+			return;
+		}
+		const timer = window.setTimeout(request, remaining);
 		return () => window.clearTimeout(timer);
-	}, [provider, cacheKey, intervalMinutes, queryEnabled, begin, resolve, backend]);
+	}, [provider, cacheKey, status, fetchedAt, intervalMinutes, queryEnabled, begin, resolve, backend]);
 
 	return entry;
 }
@@ -255,6 +243,7 @@ export function useProviderUsageRefresh(): (provider: string, backend?: UsagePro
  * 与 pi 侧同名 provider（如 deepseek）互不串缓存、也不误读对方链路的配置。 */
 export function useProviderUsageBatchRefresh(): (providers: string[], backend?: UsageProbeBackend) => void {
 	const records = useAtomValue(providerUsageRecordsReadAtom);
+	const states = useAtomValue(providerUsageStatesReadAtom);
 	const begin = useSetAtom(beginProviderUsageAtom);
 	const resolve = useSetAtom(resolveProviderUsageAtom);
 	return useCallback(
@@ -263,7 +252,9 @@ export function useProviderUsageBatchRefresh(): (providers: string[], backend?: 
 				if (!provider) continue;
 				const cacheKey = usageCacheKey(provider, backend);
 				const record = records[cacheKey] ?? null;
-				const interval = record?.result?.intervalMinutes ?? USAGE_PROBE_DEFAULT_INTERVAL_MINUTES;
+				const state = states[cacheKey];
+				if (!state?.enabled || record?.status === "loading") continue;
+				const interval = state.intervalMinutes ?? record?.result?.intervalMinutes ?? USAGE_PROBE_DEFAULT_INTERVAL_MINUTES;
 				// 走新鲜期（未查过才触发；interval=0 的已查条目不再自动重查）。
 				if (
 					!shouldAutoFetchProviderUsage({
@@ -278,6 +269,6 @@ export function useProviderUsageBatchRefresh(): (providers: string[], backend?: 
 				startFetch(provider, cacheKey, resolve, backend);
 			}
 		},
-		[records, begin, resolve],
+		[records, states, begin, resolve],
 	);
 }

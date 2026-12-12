@@ -6,6 +6,7 @@ import { updateStatusAtom } from "../../../atoms/update-atoms";
 import { t } from "../../../i18n";
 import { Button } from "../../ui-shadcn/button";
 import { SettingsSection } from "./SettingsStorageTab";
+import { piEnvironmentLabel } from "./piEnvironmentLabel";
 import { AppUpdateCard } from "./AppUpdateCard";
 import { SettingSwitchRow } from "./SettingRows";
 import { UpdateSourceSetting } from "./UpdateSourceSetting";
@@ -16,6 +17,9 @@ type UpdatesTabProps = {
 	updateDraft: (patch: Partial<AppSettings>) => void;
 	appInfo: AppInfo;
 	piStatus: PiInstallStatus | null;
+	piChecking: boolean;
+	onCheckPi: () => Promise<void> | void;
+	onEnsureWslSettingsSaved: () => Promise<boolean>;
 	piUpdateChecking: boolean;
 	onCheckPiUpdate: () => void;
 	piUpdating: boolean;
@@ -32,15 +36,32 @@ type UpdatesTabProps = {
 
 export function UpdatesTab(props: UpdatesTabProps) {
 	const [releaseError, setReleaseError] = useState<"local" | "remote" | null>(null);
+	const [probe, setProbe] = useState<"pending" | { error: string } | null>(null);
+	const probeError = probe !== "pending" ? probe?.error : undefined;
 	// App 的初始占位值尚未确认发行版，不能启动非受管检查并缓存可更新的上游资源。
 	const waitingForEdition = props.appInfo.version === "-";
 	const updateStatus = useAtomValue(updateStatusAtom);
 	const piUpdateStatus = props.piUpdateCheck ?? updateStatus?.piCli ?? null;
 	const piUpdateNotice = piUpdateStatus?.hasUpdate && piUpdateStatus.latestVersion ? piUpdateStatus : null;
-	const piVersion = piUpdateStatus?.currentVersion ?? props.appInfo.piVersion ?? props.piStatus?.version ?? "pi";
 	const phase = props.piUpdateProgress?.phase;
 	const updating = phase ? phase !== "done" && phase !== "error" : props.piUpdating;
 	const progressPhase = phase === "done" || phase === "error" ? "checking" : (phase ?? "checking");
+	const busy = updating || props.piUpdating || props.piUpdateChecking || props.piChecking || probe === "pending";
+
+	async function handleCheckEnvironment() {
+		if (busy) return;
+		setProbe("pending");
+		try {
+			if (!(await props.onEnsureWslSettingsSaved())) {
+				setProbe({ error: t("config.saveFailed") });
+				return;
+			}
+			await props.onCheckPi();
+			setProbe(null);
+		} catch (error) {
+			setProbe({ error: t("settings.detectFailed", { error: error instanceof Error ? error.message : String(error) }) });
+		}
+	}
 
 	return (
 		<div className="flex flex-col gap-4">
@@ -48,17 +69,26 @@ export function UpdatesTab(props: UpdatesTabProps) {
 				<div className="flex flex-wrap items-center justify-between gap-3">
 					<div className="setting-pi-status-text">
 						<strong>Pi Agent</strong>
-						<span>{props.piStatus ? (props.piStatus.installed ? t("settings.foundPi", { version: piVersion }) : t("settings.piMissing")) : t("settings.piCliAvailable")}</span>
+						<span aria-live="polite">{piEnvironmentLabel(props)}</span>
+						{props.piStatus && !props.piStatus.installed && props.piStatus.error && <span className="setting-status error break-all">{props.piStatus.error}</span>}
 					</div>
 					<div className="flex flex-wrap gap-2">
-						<Button variant="secondary" onClick={props.onCheckPiUpdate} loading={props.piUpdateChecking} disabled={updating || props.piUpdating || props.piUpdateChecking}>
+						<Button variant="secondary" onClick={handleCheckEnvironment} disabled={busy}>
+							{props.piChecking || probe === "pending" ? t("settings.detecting") : t("settings.detectEnvironment")}
+						</Button>
+						<Button variant="secondary" onClick={props.onCheckPiUpdate} loading={props.piUpdateChecking} disabled={busy}>
 							{t("settings.checkPiUpdate")}
 						</Button>
-						<Button variant="default" onClick={props.onUpdatePi} loading={updating || props.piUpdating} disabled={updating || props.piUpdating || props.piUpdateChecking || !props.piStatus?.installed || !piUpdateStatus?.hasUpdate}>
+						<Button variant="default" onClick={props.onUpdatePi} loading={updating || props.piUpdating} disabled={busy || !props.piStatus?.installed || !piUpdateStatus?.hasUpdate}>
 							{t("settings.updatePi")}
 						</Button>
 					</div>
 				</div>
+				{probeError && (
+					<p role="alert" className="mt-3 break-all text-caption text-destructive">
+						{probeError}
+					</p>
+				)}
 				{updating && (
 					<div className="mt-3 rounded-md border border-border px-3 py-2" aria-live="polite" data-testid="pi-core-update-progress">
 						<p className="text-caption text-text-primary">{t(`settings.piUpdateProgress.${progressPhase}`)}</p>

@@ -354,6 +354,7 @@ import type { FeishuChatBinding } from "../shared/types";
 import { createRealAutoUpdater } from "./update/createAutoUpdater";
 import { installAtomgitNoCacheBypass, UPDATER_PARTITION_NAME } from "./update/atomgitNoCacheBypass";
 import { createMacManualUpdateChecker } from "./update/macManualUpdate";
+import { createResourceComparisonFetch } from "./update/resourceComparisonFetch";
 import { UpdateService } from "./update/UpdateService";
 
 let mainWindow: BrowserWindow | null = null;
@@ -448,6 +449,7 @@ let cleanupPasteFiles: (() => Promise<number>) | undefined;
 
 /** 退出清理登记表（C12）：常驻资源创建处登记，before-quit 统一顺序执行。 */
 const quitCleanup = new QuitCleanupRegistry();
+const resourceComparisonFetch = createResourceComparisonFetch(quitCleanup);
 const desktopOperationRegistry = new DesktopOperationRegistry();
 let desktopMcpService: DesktopMcpService;
 
@@ -2969,6 +2971,7 @@ function registerIpc() {
 	const builtInExtensionRoots = resolveBuiltInExtensionRoots();
 	const builtInExtensionsUpdater = new BuiltInExtensionsUpdater({
 		userDataDir: app.getPath("userData"),
+		fetchImpl: resourceComparisonFetch,
 		builtinExtensionsDir: resolveBuiltInExtensionsDir(builtInExtensionRoots),
 		// vendored 运行时依赖（node_modules/undici 等）的源目录：覆盖层上层没有 node_modules，
 		// 缺了它 pi 会因扩展裸导入解析不到而启动失败（2026-09-15 线上事故）。
@@ -3496,6 +3499,7 @@ app
 			});
 			const skillStoreUpdater = new SkillStoreUpdater({
 				userDataDir: app.getPath("userData"),
+				fetchImpl: resourceComparisonFetch,
 				// 与 SkillManager.installTemplate 的 root 解析严格对齐：打包态 process.resourcesPath
 				// 已是 <app>/resources，再拼一层会变成 <app>/resources/resources/skills。
 				builtinSkillsDir: app.isPackaged ? join(process.resourcesPath, "skills") : join(app.getAppPath(), "resources", "skills"),
