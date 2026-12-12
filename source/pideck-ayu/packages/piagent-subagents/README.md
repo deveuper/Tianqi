@@ -5,7 +5,7 @@ The wrapper follows the verified official Pi runtime selected by the desktop/CLI
 
 This folder contains the Boss and MoA extension for the desktop distribution. It uses the separate upstream pi-subagents runtime. Desktop-only builds do not install a Pi runtime or register this extension.
 
-Two upstream runtime files have a narrow local compatibility patch: `src/runs/shared/pi-spawn.js` accepts `PIAGENT_SUBAGENT_NODE_BINARY` for CLI launches, and `src/shared/node-executable.js` uses the same validated Node path for background launches. This avoids executing the Electron GUI as a Node CLI. Unmodified originals are retained in `upstream-originals`. Updating npm pi-subagents will replace these patches; re-review and validate before upgrading.
+The packaged pi-subagents 0.72.1 uses a validated Node binary for CLI and background launches. The packaging step also applies `patchBackgroundPeers.mjs` to the copy of `src/runs/background/runner-aliases.js` in the distribution. It checks the host's declared dependencies for chord, following [pi-subagents](https://github.com/nicobailon/pi-subagents) 0.90.0. Modern Pi versions omit this package. A missing declared dependency still fails. Original files and license are retained in `upstream-originals`. Recheck these three compatibility changes when updating the upstream package.
 
 No global environment variables, external CLI authentication, Computer Use permissions, or model credentials are installed. Native children inherit the user's selected Pi model. Paid model execution and complete Windows background lifecycle need verification after the user configures their own provider.
 
