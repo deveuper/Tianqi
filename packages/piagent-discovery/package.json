@@ -1,0 +1,24 @@
+{
+  "name": "piagent-discovery",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Read-only Pi package, MCP registry and Wikimedia image discovery",
+  "dependencies": {
+    "undici": "6.29.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "0.87.1 || 1.0.3 || 1.7.0",
+    "typebox": "^1.0.0"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  }
+}

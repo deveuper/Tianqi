@@ -1,5 +1,6 @@
 import { ipcMain, shell } from "electron";
 import { ipcChannels } from "../../shared/ipc";
+import { isManagedDistribution } from "../localProfile";
 import { BUILTIN_CONTENT_UPDATE_ALLOWED_BRANCHES, BUILTIN_CONTENT_UPDATE_DEFAULT_BRANCH, type BuiltinContentUpdater } from "../updates/builtinContentUpdater";
 import type { PromptStoreUpdater } from "../prompts/promptStoreUpdater";
 import type { SkillStoreUpdater } from "../skills/skillStoreUpdater";
@@ -28,6 +29,8 @@ export function registerContentStoreIpc(updater: PromptStoreUpdater | SkillStore
 		return updater.checkRemote(sanitizeBranch(branch));
 	});
 	ipcMain.handle(channels.apply, (_event, branch: unknown) => {
+		// 受管版的内置技能与扩展都随包更新。提示词商店共用此注册器，仍可单独更新。
+		if (channels.apply === ipcChannels.skillsStoreUpdateApply && isManagedDistribution()) return { ok: false, updated: false, code: "validation", message: "PiDeck skills are comparison-only in this distribution." };
 		return updater.update(sanitizeBranch(branch));
 	});
 	ipcMain.handle(channels.restore, () => updater.restoreBuiltin());

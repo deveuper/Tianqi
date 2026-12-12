@@ -1,5 +1,6 @@
 import { ipcMain, shell } from "electron";
 import { ipcChannels } from "../../shared/ipc";
+import { isManagedDistribution } from "../localProfile";
 import { BUILT_IN_EXTENSIONS_UPDATE_ALLOWED_BRANCHES, BUILT_IN_EXTENSIONS_UPDATE_DEFAULT_BRANCH, type BuiltInExtensionsUpdater } from "../extensions/builtInExtensionsUpdater";
 
 /**
@@ -17,6 +18,8 @@ export function registerBuiltInExtensionIpc(updater: BuiltInExtensionsUpdater): 
 		return updater.checkRemote(sanitizeBranch(branch));
 	});
 	ipcMain.handle(ipcChannels.extensionsBuiltInUpdateApply, (_event, branch: unknown) => {
+		// 上游覆盖层会优先于随包定制扩展注入。受管版仅允许比对和本地恢复，直调 IPC 同样适用。
+		if (isManagedDistribution()) return { ok: false, updated: false, code: "validation", message: "PiDeck extensions are comparison-only in this distribution." };
 		return updater.update(sanitizeBranch(branch));
 	});
 	ipcMain.handle(ipcChannels.extensionsBuiltInUpdateRestore, () => updater.restoreBuiltin());

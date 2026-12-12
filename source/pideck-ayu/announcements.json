@@ -2,6 +2,15 @@
   "version": 1,
   "announcements": [
     {
+      "id": "deve-release-1-0-33",
+      "title": "派天启 1.0.33 · 更新检查与语音修复",
+      "body": "在「设置 → 更新」里可打开派天启的 GitHub 发行页，也可查看本地版本记录。安装目录中的「检查桌面更新.cmd」只查询版本。受管内置扩展与技能可比对上游或恢复本地版本，避免远程更新覆盖随包适配。\n\n修复全零录音被离线语音识别成文字的问题。公开仓库补充了语音、资源搜索、Windows 操作授权的适配源码与测试。跨工具断电恢复去重、长期缓存与实际计费仍待验证。\n\nWindows x64 安装版和便携版均未签名。请先核对同名 SHA-256 文件，安装或解压到新空目录，保留旧目录与 data。新目录不会自动迁移账号或会话。\n\n[下载与校验文件](https://github.com/deveuper/Tianqi/releases/tag/v1.0.33) · [完整更新说明](https://deveuper.github.io/release-notes/pai-tianqi-1.0.33.html) · [鸣谢与待审核内容](https://deveuper.github.io/Pi-DeveAgent/references.html#review)",
+      "level": "info",
+      "category": "notice",
+      "publishedAt": "2026-12-12T14:00:00+08:00",
+      "effectiveUntil": "2027-03-12T14:00:00+08:00"
+    },
+    {
       "id": "deve-release-1-0-32",
       "title": "派天启 1.0.32 · Boss 跨软件协作",
       "body": "从输入框下方的多人菜单打开「Boss · 跨软件协作」，或发送 `/boss on` 和 `/boss status` 检查当前会话的可用工具。交接前请先单独安装并配置接收方 CLI。每个小组保留自己的对话，面板按工具展示最近一次或外部会话累计的用量。\n\n本版还修复了切换文件页签时草稿丢失、编辑重发后消息空白、长消息乱序和修复旧会话时写入失败的问题。\n\n[下载 Windows 安装包和查看升级说明](https://github.com/deveuper/Tianqi/releases/tag/v1.0.32)",
@@ -22,7 +31,7 @@
     {
       "id": "deve-feedback",
       "title": "问题反馈与诊断",
-      "body": "点击左下方反馈按钮，可以描述问题、生成诊断、复制分析提示词或导出日志。\n\n“GitHub 反馈”会打开 Pi DeveAgent 自有仓库的 Issues 页面。请填写实际现象、复现步骤和软件版本，按需要附上截图。\n\n诊断导出会清洗常见凭据格式；自行填写的说明与附件在公开提交前仍需要你检查。应用不会自动提交问题或上传诊断文件。\n\n[打开 Pi DeveAgent Issues](https://github.com/deveuper/Pi-DeveAgent/issues)",
+      "body": "点击左下方反馈按钮，可以描述问题、生成诊断、复制分析提示词或导出日志。\n\n“GitHub 反馈”会打开 派天启 自有仓库的 Issues 页面。请填写实际现象、复现步骤和软件版本，按需要附上截图。\n\n诊断导出会清洗常见凭据格式；自行填写的说明与附件在公开提交前仍需要你检查。应用不会自动提交问题或上传诊断文件。\n\n[打开 派天启 Issues](https://github.com/deveuper/Tianqi/issues)",
       "level": "info",
       "category": "guide",
       "publishedAt": "2026-10-10T00:00:00+08:00",

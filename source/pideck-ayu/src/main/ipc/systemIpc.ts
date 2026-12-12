@@ -38,7 +38,7 @@ import { broadcastDesktopEvent, forEachDesktopWindow } from "../sessions/Session
 import { resolveConfigProxyTarget } from "../sessions/sessionProxyPolicy";
 import { setConfiguredGitPath } from "../git/gitExecutable";
 import { detectDshRunnerNode } from "../dsh/dshRunnerNode";
-import { getLocalReleaseDirectory, isManagedDistribution } from "../localProfile";
+import { getLocalReleaseDirectory, isManagedDistribution, resolveManagedPiRuntime } from "../localProfile";
 import { DSH_RUNNER_NODE_ENV } from "../dsh/dshRunnerNodeSidecar";
 import { installDshRunnerNodeSidecar } from "../dsh/dshRunnerNodeInstall";
 import { createNetDownloader, fetchDshRunnerNodeIndex } from "../dsh/runtime/dshRuntimeIo";
@@ -967,19 +967,23 @@ export function registerSystemIpc(deps: SystemIpcDeps): void {
 
 	// ── 应用信息 ─────────────────────────────────────────────────────
 
-	// appInfo 现在包含 pi / DSH runtime / pi-ai 目录版本探测（pi 需要 spawn 一次进程），
-	// 结果按进程生命周期缓存：并发请求共享同一 in-flight promise，失败也缓存，
-	// 避免每次打开/启动反复 spawn `pi --version` 拖慢路径。
+	// Share concurrent requests. A temporary failure reading the managed slot must
+	// not leave About without a Pi version for the lifetime of the window.
 	let appInfoPromise: Promise<AppInfo> | undefined;
 
 	const resolveAppInfo = (): Promise<AppInfo> => {
-		appInfoPromise ??= (async () => {
+		if (appInfoPromise) return appInfoPromise;
+		const request = (async (): Promise<AppInfo> => {
 			let piVersion: string | undefined;
 			try {
-				// 与设置页/反馈环境一致：用当前设置的 WSL 路径探测 pi CLI 版本
 				const settings = settingsStore.get();
-				const status = await piLocator.check(settings.customPiPath, settings.wslEnabled, settings.wslDistro, settings.wslUser);
-				piVersion = status.version;
+				if (isManagedDistribution() && !settings.wslEnabled && !settings.customPiPath?.trim()) {
+					// Reading the installed version is independent of the CLI health check.
+					piVersion = resolveManagedPiRuntime().version;
+				} else {
+					const status = await piLocator.check(settings.customPiPath, settings.wslEnabled, settings.wslDistro, settings.wslUser);
+					piVersion = status.version;
+				}
 			} catch (error) {
 				appLogger.warn("appInfo", "pi version probe failed", { error });
 			}
@@ -991,7 +995,7 @@ export function registerSystemIpc(deps: SystemIpcDeps): void {
 			});
 			return {
 				version: app.getVersion(),
-				releasesUrl: isManagedDistribution() ? "https://github.com/deveuper/Deveuper.github.io/releases" : RELEASES_URL ?? `https://github.com/${UPDATE_REPO_OWNER}/${UPDATE_REPO}/releases`,
+				releasesUrl: isManagedDistribution() ? "https://github.com/deveuper/Tianqi/releases" : RELEASES_URL ?? `https://github.com/${UPDATE_REPO_OWNER}/${UPDATE_REPO}/releases`,
 				managedDistribution: isManagedDistribution(),
 				localReleaseDirectory: isManagedDistribution() ? getLocalReleaseDirectory() : undefined,
 				platform: process.platform,
@@ -1008,7 +1012,14 @@ export function registerSystemIpc(deps: SystemIpcDeps): void {
 				...times,
 			};
 		})();
-		return appInfoPromise;
+		appInfoPromise = request;
+		const forget = () => {
+			if (appInfoPromise === request) appInfoPromise = undefined;
+		};
+		void request.then((info) => {
+			if (info.managedDistribution && !info.piVersion) forget();
+		}, forget);
+		return request;
 	};
 
 	ipcMain.handle(ipcChannels.appInfo, resolveAppInfo);

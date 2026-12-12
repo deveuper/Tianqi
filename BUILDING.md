@@ -1,6 +1,6 @@
 # 构建天启桌面壳
 
-源码快照版本为 `1.0.32`。目录 `source/pideck-ayu` 保留现有构建入口。使用 Node.js 22.23.3 和 npm 11.6.2，从副本根目录运行以下 PowerShell 命令。
+源码快照版本为 `1.0.33`。目录 `source/pideck-ayu` 保留现有构建入口。使用 Node.js 22.23.3 和 npm 11.6.2，从副本根目录运行以下 PowerShell 命令。
 
 ```powershell
 $env:PIAGENT_HOME = (Get-Location).Path
@@ -28,3 +28,19 @@ npm run build
 在同一目录安装上述源码依赖后，可运行下列命令检查消息顺序、历史修复、工作台草稿和交接元数据。
 
     node --test tests/*.test.mjs
+
+## 适配器与测试
+
+根目录的 `packages` 仅包含本项目维护的适配层和许可说明。语音插件使用独立的 Node 进程，模型和原生库需单独准备。资源搜索读取宿主通过 `PI_CODING_AGENT_DIR` 明确传入的绝对路径，不会自行安装 Pi。搜索词会发送给选择的公共目录。Windows 授权桥须配合独立的 Windows-MCP 服务和宿主权限设置使用。快照扩展位于 `source/pideck-ayu/resources/optional-extensions/piagent-app-snapshot`。
+
+从仓库根目录运行下列测试。将环境变量指向现有引擎和依赖包中包含各自 package.json 的目录。已核验 Pi 1.0.3 和 1.7.0，MoA 兼容测试使用 pi-subagents 0.72.1。适配器测试拦截搜索请求，MoA 兼容测试使用本机回环服务。两者均不需要模型密钥。
+
+```powershell
+$env:PIAGENT_TEST_ENGINE_ROOT = '<Pi 安装目录>\node_modules\@earendil-works\pi-coding-agent'
+$env:PIAGENT_TEST_SUBAGENTS_ROOT = '<扩展依赖目录>\node_modules\pi-subagents'
+node --test scripts/test-tianqi-adapters.mjs
+Set-Location source/pideck-ayu
+node --test --test-concurrency=2 tests/*.test.mjs packages/piagent-subagents/*.test.mjs
+```
+
+安装目录内的 `scripts/update-desktop.ps1` 只查询派天启正式版。Windows 签名脚本 `scripts/sign-tianqi-release.ps1` 使用 PowerShell 7.2 或更新版本。正式签名需可信代码签名证书和时间戳服务。测试签名仅供本机演练，请勿作为正式安装包分发。

@@ -2,6 +2,8 @@ import { Button } from "../components/ui-shadcn/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui-shadcn/table";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "../components/ui-shadcn/select";
 import { useEffect, useState, type ReactNode } from "react";
+import { useAtomValue } from "jotai";
+import { managedPiAgentEditionAtom } from "../atoms/app-ui-atoms";
 import { ContentTabs } from "./ContentTabs";
 import { Check, Download, FileEdit, Pencil, ShoppingBag, Sparkles, ToggleLeft, ToggleRight, Trash2, Upload, X, Store, Globe } from "lucide-react";
 import type { CreatePiSkillInput, PiExtensionSummary, PiSkillListResult, PiSkillLocation, PiSkillSummary, ProjectResourceOverrides } from "../../../shared/types";
@@ -65,6 +67,7 @@ export function SkillsTab(props: {
 	onRename: (skill: PiSkillSummary, newName: string) => Promise<void>;
 }) {
 	const { data } = props;
+	const compareOnly = useAtomValue(managedPiAgentEditionAtom);
 	const projects = props.projects ?? [];
 	// Project scope shows both sources grouped by ownership; global scope only shows global skills.
 	const visibleSkills = data.skills.filter((skill) => props.scope === "project" || skill.sourceId === "pi-global" || skill.sourceId === "agents-global");
@@ -138,19 +141,19 @@ export function SkillsTab(props: {
 				</div>
 			) : (
 				<>
-					{/* 内置技能热更新面板：随包技能可同步远端最新版（覆盖层优先），刷新列表即时生效 */}
+					{/* 仅受管版内置技能走上游比对，独立安装的技能仍由各自来源维护。 */}
 					<ContentStoreUpdatePanel
 						api={{
 							status: () => desktopApi.contentStore.skillsStatus(),
 							check: (branch) => desktopApi.contentStore.skillsCheck(branch),
-							update: (branch) => desktopApi.contentStore.skillsUpdate(branch),
+							update: compareOnly ? undefined : (branch) => desktopApi.contentStore.skillsUpdate(branch),
 							restore: () => desktopApi.contentStore.skillsRestore(),
 							restorePrevious: () => desktopApi.contentStore.skillsRestorePrevious(),
 							openDir: () => desktopApi.contentStore.skillsOpenDir(),
 						}}
 						text={{
-							title: t("config.contentStore.skills.title"),
-							description: t("config.contentStore.skills.description"),
+							title: t(compareOnly ? "settings.resourceUpdates.kind.builtinSkills" : "config.contentStore.skills.title"),
+							description: t(compareOnly ? "config.upstream.description" : "config.contentStore.skills.description"),
 							restartHint: t("config.contentStore.skills.restartHint"),
 						}}
 						onApplied={props.onRefresh}

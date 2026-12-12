@@ -6,7 +6,7 @@
 BEGIN
     "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>"
     "<assembly xmlns='urn:schemas-microsoft-com:asm.v1' manifestVersion='1.0'>"
-    "<assemblyIdentity version='1.0.32.0' processorArchitecture='amd64' name='Pi.DeveAgent.Entry' type='win32'/>"
+    "<assemblyIdentity version='1.0.33.0' processorArchitecture='amd64' name='Pi.DeveAgent.Entry' type='win32'/>"
     "<trustInfo xmlns='urn:schemas-microsoft-com:asm.v3'><security><requestedPrivileges>"
     "<requestedExecutionLevel level='asInvoker' uiAccess='false'/>"
     "</requestedPrivileges></security></trustInfo>"
@@ -16,8 +16,8 @@ BEGIN
 END
 
 1 VERSIONINFO
-FILEVERSION 1,0,32,0
-PRODUCTVERSION 1,0,32,0
+FILEVERSION 1,0,33,0
+PRODUCTVERSION 1,0,33,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0
 FILEOS VOS_NT_WINDOWS32
@@ -30,11 +30,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Pi DeveAgent"
             VALUE "FileDescription", "Pi DeveAgent"
-            VALUE "FileVersion", "1.0.32.0"
+            VALUE "FileVersion", "1.0.33.0"
             VALUE "InternalName", "Pi DeveAgent"
             VALUE "OriginalFilename", "Pi DeveAgent.exe"
             VALUE "ProductName", "Pi DeveAgent"
-            VALUE "ProductVersion", "1.0.32"
+            VALUE "ProductVersion", "1.0.33"
         END
     END
     BLOCK "VarFileInfo"

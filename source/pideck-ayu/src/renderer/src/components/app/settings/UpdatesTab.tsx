@@ -31,7 +31,9 @@ type UpdatesTabProps = {
 };
 
 export function UpdatesTab(props: UpdatesTabProps) {
-	const [releaseError, setReleaseError] = useState(false);
+	const [releaseError, setReleaseError] = useState<"local" | "remote" | null>(null);
+	// App 的初始占位值尚未确认发行版，不能启动非受管检查并缓存可更新的上游资源。
+	const waitingForEdition = props.appInfo.version === "-";
 	const updateStatus = useAtomValue(updateStatusAtom);
 	const piUpdateStatus = props.piUpdateCheck ?? updateStatus?.piCli ?? null;
 	const piUpdateNotice = piUpdateStatus?.hasUpdate && piUpdateStatus.latestVersion ? piUpdateStatus : null;
@@ -92,26 +94,44 @@ export function UpdatesTab(props: UpdatesTabProps) {
 				)}
 			</SettingsSection>
 
-			<ResourceUpdatesPanel managed={Boolean(props.appInfo.managedDistribution)} />
+			{!waitingForEdition && <ResourceUpdatesPanel managed={props.appInfo.managedDistribution} />}
 
 			<SettingsSection title={t("settings.sectionUpdates")}>
-				{props.appInfo.managedDistribution ? (
+				{waitingForEdition ? (
+					<p className="text-caption text-muted-foreground">{t("common.loading")}</p>
+				) : props.appInfo.managedDistribution ? (
 					<div className="flex flex-wrap items-center justify-between gap-3">
-						<strong>{t("settings.managedShellBuild", { version: props.appInfo.version })}</strong>
-						{props.appInfo.localReleaseDirectory && (
-							<Button
-								variant="secondary"
-								onClick={() => {
-									setReleaseError(false);
-									void desktopApi.files.openFileManager(props.appInfo.localReleaseDirectory!).catch(() => setReleaseError(true));
-								}}
-							>
-								{t("settings.localReleaseHistory")}
-							</Button>
-						)}
+						<div>
+							<strong>{t("settings.managedShellBuild", { version: props.appInfo.version })}</strong>
+							<p className="text-caption text-muted-foreground">{t("settings.managedShellUpdateDesc")}</p>
+						</div>
+						<div className="flex flex-wrap gap-2">
+							{props.appInfo.localReleaseDirectory && (
+								<Button
+									variant="secondary"
+									onClick={() => {
+										setReleaseError(null);
+										void desktopApi.files.openFileManager(props.appInfo.localReleaseDirectory!).catch(() => setReleaseError("local"));
+									}}
+								>
+									{t("settings.localReleaseHistory")}
+								</Button>
+							)}
+							{props.appInfo.releasesUrl && (
+								<Button
+									variant="secondary"
+									onClick={() => {
+										setReleaseError(null);
+										void desktopApi.app.openExternal(props.appInfo.releasesUrl, true).catch(() => setReleaseError("remote"));
+									}}
+								>
+									{t("settings.managedShellReleases")}
+								</Button>
+							)}
+						</div>
 						{releaseError && (
 							<p role="alert" className="w-full text-caption text-destructive">
-								{t("settings.localReleaseHistoryError")}
+								{t(releaseError === "local" ? "settings.localReleaseHistoryError" : "settings.managedShellReleasesError")}
 							</p>
 						)}
 					</div>

@@ -1,7 +1,7 @@
 # PiAgent Windows binding
 
 Upstream: https://github.com/nicobailon/pi-subagents, npm 0.72.1.
-The wrapper follows the verified official Pi runtime selected by the desktop/CLI launcher through `PIAGENT_ACTIVE_ENGINE_ROOT`, using Node 22.23.3. The 1.0.32 desktop build ships official Pi 1.7.0. Child agents switch to a newly verified slot after their parent session restarts.
+The wrapper follows the verified official Pi runtime selected by the desktop/CLI launcher through `PIAGENT_ACTIVE_ENGINE_ROOT`, using Node 22.23.3. The 1.0.33 desktop build ships official Pi 1.7.0. Child agents switch to a newly verified slot after their parent session restarts.
 
 This folder contains the Boss and MoA extension for the desktop distribution. It uses the separate upstream pi-subagents runtime. Desktop-only builds do not install a Pi runtime or register this extension.
 

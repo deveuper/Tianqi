@@ -4,6 +4,7 @@ import { Button } from "../components/ui-shadcn/button";
 import type { BuiltinContentCheckResult, BuiltinContentUpdateResult, BuiltinContentUpdateStatus } from "../../../shared/types/contentUpdate";
 import { t } from "../i18n";
 import { showNotice } from "../utils/notice";
+import { upstreamComparisonText } from "./upstreamComparison";
 
 /**
  * 内置内容包（提示词商店官方模板 / 内置技能）热更新面板。
@@ -25,7 +26,8 @@ export type ContentStorePanelText = {
 type ContentStoreApiGroup = {
 	status: () => Promise<BuiltinContentUpdateStatus>;
 	check: (branch?: "main" | "dev") => Promise<BuiltinContentCheckResult>;
-	update: (branch?: "main" | "dev") => Promise<BuiltinContentUpdateResult>;
+	/** 受管版内置技能仅可对照上游，不提供覆盖安装操作。 */
+	update?: (branch?: "main" | "dev") => Promise<BuiltinContentUpdateResult>;
 	restore: () => Promise<BuiltinContentUpdateResult>;
 	restorePrevious: () => Promise<BuiltinContentUpdateResult>;
 	openDir: () => Promise<void>;
@@ -44,6 +46,7 @@ function errorText(error: unknown): string {
  */
 export function ContentStoreUpdatePanel(props: { api: ContentStoreApiGroup; text: ContentStorePanelText; onApplied?: () => void }) {
 	const { api } = props;
+	const compareOnly = !api.update;
 	const [status, setStatus] = useState<BuiltinContentUpdateStatus | null>(null);
 	const [check, setCheck] = useState<BuiltinContentCheckResult | null>(null);
 	const [busy, setBusy] = useState<Busy>(null);
@@ -70,6 +73,8 @@ export function ContentStoreUpdatePanel(props: { api: ContentStoreApiGroup; text
 			setCheck(result);
 			if (!result.ok) {
 				showNotice(t("config.contentStore.checkFailed", { error: result.message ?? "" }), 4500, "error");
+			} else if (compareOnly) {
+				showNotice(upstreamComparisonText(result), 4500);
 			} else if (result.hasUpdate) {
 				showNotice(
 					t("config.contentStore.hasUpdateToast", {
@@ -90,7 +95,7 @@ export function ContentStoreUpdatePanel(props: { api: ContentStoreApiGroup; text
 	};
 
 	const handleUpdate = async () => {
-		if (busy) return;
+		if (busy || !api.update) return;
 		setBusy("update");
 		try {
 			const result = await api.update();
@@ -160,7 +165,7 @@ export function ContentStoreUpdatePanel(props: { api: ContentStoreApiGroup; text
 						<span className="font-mono text-caption tabular-nums text-muted-foreground">{effectiveVersion ? t("config.contentStore.version", { version: effectiveVersion }) : t("config.contentStore.versionUnknown")}</span>
 						{/* 覆盖层生效标识：版本号相同时用户需知道自己跑的是热补丁而非随包版本 */}
 						{overlayActive && <span className="text-micro text-text-primary">{t("config.contentStore.overlayActive")}</span>}
-						{hasUpdate && (
+						{!compareOnly && hasUpdate && (
 							<span className="text-caption text-text-primary">
 								{t("config.contentStore.hasUpdate", {
 									remote: check?.remoteVersion ?? "?",
@@ -170,19 +175,22 @@ export function ContentStoreUpdatePanel(props: { api: ContentStoreApiGroup; text
 						)}
 					</div>
 					<small className="mt-1 block text-caption leading-4 text-muted-foreground">{props.text.description}</small>
-					{check?.ok && !check.hasUpdate && <small className="block text-caption text-muted-foreground">{t("config.contentStore.upToDate", { version: check.remoteVersion ?? "?" })}</small>}
+					{compareOnly && check?.ok && <small className="block text-caption text-text-primary">{upstreamComparisonText(check)}</small>}
+					{!compareOnly && check?.ok && !check.hasUpdate && <small className="block text-caption text-muted-foreground">{t("config.contentStore.upToDate", { version: check.remoteVersion ?? "?" })}</small>}
 					{overlayActive && <small className="block text-caption text-muted-foreground">{props.text.restartHint}</small>}
 				</div>
 				{/* shrink-0 + flex-wrap + justify-end：窄窗口下按钮换行而不是溢出被裁 */}
 				<div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
 					<Button variant="outline" size="sm" onClick={() => void handleCheck()} disabled={Boolean(busy)}>
 						<RefreshCw size={14} strokeWidth={1.8} className="mr-1.5" aria-hidden="true" />
-						{busy === "check" ? t("config.contentStore.checking") : t("config.contentStore.check")}
+						{busy === "check" ? t("config.contentStore.checking") : t(compareOnly ? "config.upstream.compare" : "config.contentStore.check")}
 					</Button>
-					<Button variant="outline" size="sm" onClick={() => void handleUpdate()} disabled={Boolean(busy)}>
-						<UploadCloud size={14} strokeWidth={1.8} className="mr-1.5" aria-hidden="true" />
-						{busy === "update" ? t("config.contentStore.updating") : t("config.contentStore.update")}
-					</Button>
+					{!compareOnly && (
+						<Button variant="outline" size="sm" onClick={() => void handleUpdate()} disabled={Boolean(busy)}>
+							<UploadCloud size={14} strokeWidth={1.8} className="mr-1.5" aria-hidden="true" />
+							{busy === "update" ? t("config.contentStore.updating") : t("config.contentStore.update")}
+						</Button>
+					)}
 					{/* 还原入口只在确实存在覆盖层/备份时出现，避免普通用户看到无意义的按钮 */}
 					{overlayActive && (
 						<Button variant="ghost" size="sm" onClick={() => void handleRestore(false)} disabled={Boolean(busy)}>

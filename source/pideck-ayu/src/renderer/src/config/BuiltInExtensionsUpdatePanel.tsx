@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
+import { useAtomValue } from "jotai";
 import { FolderOpen, RefreshCw, RotateCcw, Undo2, UploadCloud } from "lucide-react";
 import { Button } from "../components/ui-shadcn/button";
 import type { BuiltInExtensionsCheckResult, BuiltInExtensionsUpdateResult, BuiltInExtensionsUpdateStatus } from "../../../shared/types/extensionsUpdate";
 import { t } from "../i18n";
 import { showNotice } from "../utils/notice";
+import { managedPiAgentEditionAtom } from "../atoms/app-ui-atoms";
+import { upstreamComparisonText } from "./upstreamComparison";
 
 /** 内置扩展热更新的 preload 表面（窄接口，避免整包 PiDesktopApi 依赖）。 */
 type BuiltInExtensionsApi = {
@@ -38,6 +41,7 @@ function errorText(error: unknown): string {
  * 更新写进 userData 覆盖层，重启会话才生效——面板显式提示，避免用户以为没生效。
  */
 export function BuiltInExtensionsUpdatePanel(props: { onApplied: () => void }) {
+	const compareOnly = useAtomValue(managedPiAgentEditionAtom);
 	const [status, setStatus] = useState<BuiltInExtensionsUpdateStatus | null>(null);
 	const [check, setCheck] = useState<BuiltInExtensionsCheckResult | null>(null);
 	const [busy, setBusy] = useState<Busy>(null);
@@ -64,6 +68,8 @@ export function BuiltInExtensionsUpdatePanel(props: { onApplied: () => void }) {
 			setCheck(result);
 			if (!result.ok) {
 				showNotice(t("config.builtInExt.checkFailed", { error: result.message ?? "" }), 4500, "error");
+			} else if (compareOnly) {
+				showNotice(upstreamComparisonText(result), 4500);
 			} else if (result.hasUpdate) {
 				showNotice(
 					t("config.builtInExt.hasUpdateToast", {
@@ -84,7 +90,7 @@ export function BuiltInExtensionsUpdatePanel(props: { onApplied: () => void }) {
 	};
 
 	const handleUpdate = async () => {
-		if (busy) return;
+		if (busy || compareOnly) return;
 		setBusy("update");
 		try {
 			const result = await getBuiltInApi().builtInUpdate();
@@ -157,7 +163,7 @@ export function BuiltInExtensionsUpdatePanel(props: { onApplied: () => void }) {
 						<span className="font-mono text-caption tabular-nums text-muted-foreground">{effectiveVersion ? t("config.builtInExt.version", { version: effectiveVersion }) : t("config.builtInExt.versionUnknown")}</span>
 						{/* 覆盖层生效标识：版本号相同时用户需知道自己跑的是热补丁而非随包版本 */}
 						{overlayActive && <span className="text-micro text-text-primary">{t("config.builtInExt.overlayActive")}</span>}
-						{hasUpdate && (
+						{!compareOnly && hasUpdate && (
 							<span className="text-caption text-text-primary">
 								{t("config.builtInExt.hasUpdate", {
 									remote: check?.remoteVersion ?? "?",
@@ -166,20 +172,23 @@ export function BuiltInExtensionsUpdatePanel(props: { onApplied: () => void }) {
 							</span>
 						)}
 					</div>
-					<small className="mt-1 block text-caption leading-4 text-muted-foreground">{t("config.builtInExt.description")}</small>
-					{check?.ok && !check.hasUpdate && <small className="block text-caption text-muted-foreground">{t("config.builtInExt.upToDate", { version: check.remoteVersion ?? "?" })}</small>}
+					<small className="mt-1 block text-caption leading-4 text-muted-foreground">{t(compareOnly ? "config.upstream.description" : "config.builtInExt.description")}</small>
+					{compareOnly && check?.ok && <small className="block text-caption text-text-primary">{upstreamComparisonText(check)}</small>}
+					{!compareOnly && check?.ok && !check.hasUpdate && <small className="block text-caption text-muted-foreground">{t("config.builtInExt.upToDate", { version: check.remoteVersion ?? "?" })}</small>}
 					{overlayActive && <small className="block text-caption text-muted-foreground">{t("config.builtInExt.restartHint")}</small>}
 				</div>
 				{/* shrink-0 + flex-wrap + justify-end：窄窗口下按钮换行到第二行而不是溢出被裁 */}
 				<div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
 					<Button variant="outline" size="sm" onClick={() => void handleCheck()} disabled={Boolean(busy)}>
 						<RefreshCw size={14} strokeWidth={1.8} className="mr-1.5" aria-hidden="true" />
-						{busy === "check" ? t("config.builtInExt.checking") : t("config.builtInExt.check")}
+						{busy === "check" ? t("config.builtInExt.checking") : t(compareOnly ? "config.upstream.compare" : "config.builtInExt.check")}
 					</Button>
-					<Button variant="outline" size="sm" onClick={() => void handleUpdate()} disabled={Boolean(busy)}>
-						<UploadCloud size={14} strokeWidth={1.8} className="mr-1.5" aria-hidden="true" />
-						{busy === "update" ? t("config.builtInExt.updating") : t("config.builtInExt.update")}
-					</Button>
+					{!compareOnly && (
+						<Button variant="outline" size="sm" onClick={() => void handleUpdate()} disabled={Boolean(busy)}>
+							<UploadCloud size={14} strokeWidth={1.8} className="mr-1.5" aria-hidden="true" />
+							{busy === "update" ? t("config.builtInExt.updating") : t("config.builtInExt.update")}
+						</Button>
+					)}
 					{/* 还原入口只在确实存在覆盖层/备份时出现，避免普通用户看到无意义的按钮 */}
 					{overlayActive && (
 						<Button variant="ghost" size="sm" onClick={() => void handleRestore(false)} disabled={Boolean(busy)}>

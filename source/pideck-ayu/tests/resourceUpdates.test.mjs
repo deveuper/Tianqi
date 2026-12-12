@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { loadTsCommonJs } from "./helpers/loadTsCommonJs.mjs";
+
+const { githubPackageSource, gitPackageTrackingRef, npmTrackingSpec } = loadTsCommonJs("src/main/extensions/packageUpdateSource.ts");
+const { packageUpdateRows, readResourceUpdateRows, processResourceUpdateQueue } = loadTsCommonJs("src/renderer/src/components/app/settings/resourceUpdateQueue.ts");
+
+test("resource updates distinguish fixed npm specs and inspect only bounded GitHub references", () => {
+	assert.equal(npmTrackingSpec("npm:@example/fixture"), "@example/fixture");
+	assert.equal(npmTrackingSpec("npm:fixture@latest"), "fixture");
+	assert.equal(npmTrackingSpec("npm:fixture@1.2.3"), undefined);
+	assert.equal(npmTrackingSpec("npm:fixture@^1"), undefined);
+	assert.equal(npmTrackingSpec("npm:--registry"), undefined);
+	const source = githubPackageSource("git:github.com/example/fixture.git@releases/next");
+	assert.equal(JSON.stringify(source), JSON.stringify({ owner: "example", repo: "fixture", ref: "releases/next" }));
+	assert.equal(gitPackageTrackingRef(source.ref, "refs/remotes/origin/main"), "releases/next");
+	assert.equal(gitPackageTrackingRef(undefined, "refs/remotes/origin/develop"), "develop");
+	assert.equal(gitPackageTrackingRef(undefined, "refs/remotes/origin/HEAD"), undefined);
+	assert.equal(githubPackageSource("git:https://somewhere.invalid/example/fixture"), undefined);
+	assert.equal(githubPackageSource("git:https://github.com/example/fixture@../main"), undefined);
+});
+
+test("package rows separate ambiguous scope, current npm, and differing Git commits", () => {
+	const npm = { id: "npm", source: "npm:fixture", scope: "user", currentVersion: "1.0.0", latestVersion: "2.0.0", hasUpdate: true };
+	const git = { id: "git", source: "git:github.com/example/fixture@dev", scope: "user", gitUpdate: { currentCommit: "a".repeat(40), remoteCommit: "b".repeat(40), ref: "dev" } };
+	const project = { ...npm, id: "project", scope: "project" };
+	assert.equal(packageUpdateRows([npm])[0].status, "available");
+	assert.equal(packageUpdateRows([npm, project])[0].status, "manual");
+	assert.equal(packageUpdateRows([project])[0].status, "manual");
+	assert.equal(packageUpdateRows([git])[0].status, "different");
+	assert.equal(packageUpdateRows([git])[0].current, "a".repeat(10));
+});
+
+test("update checks list unversioned skills and MCP without making an update claim", async () => {
+	const read = async (branch) => {
+		assert.equal(branch, "dev");
+		return { ok: true, hasUpdate: true, localVersion: "1", remoteVersion: "2", changedFiles: ["fixture/SKILL.md"] };
+	};
+	const api = {
+		extensions: { list: async (force, refresh) => {
+			assert.equal(force && refresh, true);
+			return { extensions: [] };
+		}, builtInCheck: read },
+		contentStore: { skillsCheck: read },
+		skills: { list: async () => ({ skills: [{ id: "local", name: "Local Skill" }] }) },
+		config: { getMcp: async () => ({ servers: [{ name: "Local MCP", definition: { env: { EXAMPLE: "not exposed" } } }] }) },
+	};
+	const rows = await readResourceUpdateRows(api, "dev", true);
+	assert.equal(rows.find((row) => row.kind === "builtinExtensions").status, "different");
+	assert.equal(rows.find((row) => row.kind === "builtinSkills").status, "different");
+	const upstream = await readResourceUpdateRows(api, "dev", false);
+	assert.equal(upstream.find((row) => row.kind === "builtinExtensions").status, "available");
+	assert.equal(upstream.find((row) => row.kind === "builtinSkills").status, "available");
+	assert.equal(rows.find((row) => row.kind === "skill").status, "manual");
+	assert.equal(rows.find((row) => row.kind === "mcp").status, "manual");
+	assert.ok(!JSON.stringify(rows).includes("not exposed"));
+});
+
+test("pause finishes an in-flight install and resumes later rows in order", async () => {
+	const rows = ["first", "second", "third"].map((id) => ({ id, kind: "package", name: id, status: "available" }));
+	const events = [];
+	let release;
+	let paused = false;
+	const apply = async ({ id }) => {
+		if (id === "first") await new Promise((resolve) => { release = resolve; });
+		if (id === "second") throw new Error("fixture failed");
+		return "updated";
+	};
+	const status = (id, next) => events.push(`${id}:${next}`);
+	const run = processResourceUpdateQueue(rows, () => paused, apply, status);
+	paused = true;
+	release();
+	const remaining = await run;
+	assert.equal(JSON.stringify(remaining), JSON.stringify(rows.slice(1)));
+	assert.deepEqual(events, ["first:running", "first:updated", "second:paused", "third:paused"]);
+	paused = false;
+	assert.equal((await processResourceUpdateQueue(remaining, () => paused, apply, status)).length, 0);
+	assert.deepEqual(events.slice(4), ["second:running", "second:error", "third:running", "third:updated"]);
+});

@@ -1,0 +1,8 @@
+{
+  "name": "piagent-windows-computer-use-consent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Per-call Chinese consent bridge for the pinned Windows-MCP integration",
+  "pi": { "extensions": ["./computer-use-consent.ts"] }
+}
