@@ -25,8 +25,11 @@ import type { EnqueuePromptSnapshot } from "../../hooks/useSessionSend";
 import { VoiceRecordingStrip, VoiceTranscriptionControls, VoiceTranscriptionSetupGuide } from "./VoiceTranscriptionControls";
 import { forwardUnhandledComposerDrag } from "../../utils/composerDrop";
 import { MoaConfigDialog } from "./MoaConfigDialog";
+import { BossHandoffDialog } from "./BossHandoffDialog";
+import { BossStatusStrip } from "./BossStatusStrip";
 import { projectByIdAtomFamily } from "../../atoms";
 import { useComposerMoa } from "../../hooks/useComposerMoa";
+import { useSessionBoss } from "../../hooks/useSessionBoss";
 import { moaCopy as mc } from "../../i18n/moaCopy";
 import { Button } from "../ui-shadcn/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui-shadcn/dialog";
@@ -111,6 +114,8 @@ export const ComposerArea = forwardRef<HTMLElement, ComposerAreaProps>(function 
 	const openSettings = useSetAtom(openSettingsAtom);
 	const [computerUseEnabled, setComputerUseEnabled] = useState(false);
 	const [moaConfigOpen, setMoaConfigOpen] = useState(false);
+	const [bossDialogSession, setBossDialogSession] = useState<string>();
+	const boss = useSessionBoss(props.sessionId);
 	const moa = useComposerMoa(props.sessionId);
 	const [authorizeMoaModels, setAuthorizeMoaModels] = useState(false);
 	useEffect(() => setAuthorizeMoaModels(false), [moa.objective]);
@@ -132,6 +137,10 @@ export const ComposerArea = forwardRef<HTMLElement, ComposerAreaProps>(function 
 		onProviderLogin: useSessionPaneServices().openProviderLogin,
 	});
 	const composerDisabled = composer.isStarting || props.creatingSession === true;
+	const showBoss = composer.backend === "pi" && composer.mode !== "imagegen";
+	const openBoss = () => setBossDialogSession(props.sessionId);
+	const bossCancel = boss.cancel;
+	const cancelBoss = bossCancel ? () => composer.delivery.sendBossControl(bossCancel.command, bossCancel.expectedRuntime) : undefined;
 
 	const modelPendingMap = useAtomValue(modelPendingByIdAtom);
 	const composerProject = useAtomValue(projectByIdAtomFamily(composer.record?.projectId ?? props.bootstrapProjectId ?? ""));
@@ -163,7 +172,13 @@ export const ComposerArea = forwardRef<HTMLElement, ComposerAreaProps>(function 
 						data-session-id={props.sessionId}
 					>
 						<ComposerMeasuredExtras
-							widgets={<>{props.widgets}<MoaConversationPanel key={props.sessionId} sessionId={props.sessionId} /></>}
+							widgets={
+								<>
+									{props.widgets}
+									{showBoss && <BossStatusStrip snapshot={boss.snapshot} onOpen={openBoss} onCancel={cancelBoss} />}
+									<MoaConversationPanel key={props.sessionId} sessionId={props.sessionId} />
+								</>
+							}
 							queuePanel={props.queuePanel}
 							deliveryNotice={<SessionDeliveryNotice status={composer.sendState.status} message={composer.sendState.unknownSnapshot?.message} images={composer.sendState.unknownSnapshot?.images} error={composer.sendState.error} onAcknowledge={composer.delivery.acknowledgeUnknown} />}
 							attachmentBar={
@@ -314,6 +329,7 @@ export const ComposerArea = forwardRef<HTMLElement, ComposerAreaProps>(function 
 											onPickSkill={() => composer.pickers.open("skill")}
 											onInsertTaskCommand={(command) => {
 												if (command === "moa" || command === "moa-config") setMoaConfigOpen(true);
+												else if (command === "boss") openBoss();
 												else composer.editor.insertTaskCommand(command);
 											}}
 											onOpenExtensions={() => openSettings({ pane: "config", tab: "common", configSection: "extensions", backendPane: "pi" })}
@@ -380,6 +396,9 @@ export const ComposerArea = forwardRef<HTMLElement, ComposerAreaProps>(function 
 						defaultThinkingLevel={composer.dshDefaultThinkingLevel ?? composer.bootstrapDefaultThinkingLevel}
 					/>
 					{moaConfigOpen && <MoaConfigDialog key={props.sessionId} sessionId={props.sessionId} projectPath={composerProject?.path} initialPreferences={moa.preparation?.preferences} initialImplement={moa.preparation?.implement} onClose={() => setMoaConfigOpen(false)} onPrepare={(preferences, implement) => { moa.prepare(preferences, implement); setMoaConfigOpen(false); }} />}
+					{showBoss && bossDialogSession === props.sessionId && (
+						<BossHandoffDialog key={boss.scope} snapshot={boss.snapshot} canSend={composer.delivery.canSendQuickMessage} onCancel={cancelBoss} onCommand={composer.delivery.sendQuickMessage} onPrepare={composer.editor.insertTaskCommand} onClose={() => setBossDialogSession(undefined)} />
+					)}
 					{moa.objective !== undefined && <Dialog open onOpenChange={(open) => { if (!open) moa.choose(false); }}>
 						<DialogContent data-testid="moa-send-confirmation">
 							<DialogHeader><DialogTitle>{mc("confirmTitle")}</DialogTitle><DialogDescription>{mc("confirmDescription")}</DialogDescription></DialogHeader>

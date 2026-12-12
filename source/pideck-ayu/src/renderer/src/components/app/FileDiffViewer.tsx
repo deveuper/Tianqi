@@ -1,6 +1,6 @@
 import type { ProjectFileAccessScope } from "../../../../shared/types";
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { useSetAtom } from "jotai";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useAtomValue } from "jotai";
 import { t } from "../../i18n";
 import { ArrowLeft, Maximize, Minimize2, Rows2, SquareSplitHorizontal, X, Eye, FileCode, RefreshCw } from "lucide-react";
 import { Button } from "../ui-shadcn/button";
@@ -19,7 +19,8 @@ import { formatFilePathRef } from "../session/composer/chips";
 
 import { isBinaryExtension, isImageFile, isPdfFile } from "../../utils/isTextFile";
 import { readFileViewerDocument } from "../../utils/readFileViewerDocument";
-import { updateInstallPreflightTasksAtom } from "../../atoms/update-install-preflight";
+import { fileEditorDraftsAtom } from "../../atoms/file-editor-drafts";
+import { fileEditorDraftKey, fileEditorDraftNeedsSave } from "../../utils/fileEditorDrafts";
 
 type ViewMode = "view" | "diff";
 // KaTeX generates trusted markup after untrusted file HTML has been sanitized.
@@ -82,9 +83,7 @@ export function FileDiffViewer(props: {
 	chromeTabsExternal?: boolean;
 }) {
 	const maxFileSize = (props.maxFileSizeMB ?? 5) * 1024 * 1024;
-	const updateInstallPreflightId = useId();
-	const setUpdateInstallPreflightTasks = useSetAtom(updateInstallPreflightTasksAtom);
-	const [content, setContent] = useState("");
+	const [diskContent, setDiskContent] = useState("");
 	// 差异模式左侧展示的原始内容：优先使用会话缓存（originalContent），
 	// 没有则从 Git HEAD 读取。新增/未跟踪文件为空字符串。
 	const [original, setOriginal] = useState("");
@@ -92,20 +91,14 @@ export function FileDiffViewer(props: {
 	const [error, setError] = useState<string | null>(null);
 	const [sideBySide, setSideBySide] = useState(props.displayMode !== "drawer");
 	// diff 模式为只读对比视图（第三方渲染库），无需编辑态切换
-	const [dirty, setDirty] = useState(false);
-	const [saving, setSaving] = useState(false);
 	const [reloadVersion, setReloadVersion] = useState(0);
 	const [confirmReload, setConfirmReload] = useState(false);
 	const [actionError, setActionError] = useState<string | null>(null);
 	const reloadPhase = useRef<"idle" | "confirming" | "reading">("idle");
-	const pendingWrites = useRef(new Map<string, Promise<boolean>>());
 	const hasDocument = useRef(false);
 	// 二进制预览（图片/PDF）的 Blob URL：切换文件/卸载时 revoke，防止内存泄漏
 	const [mediaUrl, setMediaUrl] = useState<string | null>(null);
 	const mediaUrlRef = useRef<string | null>(null);
-	// 编辑器的 input 事件先于 React render；debounce timer 不能捕获旧 render 的 content。
-	// 这个 ref 是编辑内容的实时镜像，保存时始终从它读取最新文本。
-	const contentRef = useRef(content);
 
 	const isDiffMode = props.mode === "diff";
 	const fileName = props.filePath.split(/[/\\]/).pop() ?? props.filePath;
@@ -124,46 +117,47 @@ export function FileDiffViewer(props: {
 	const defaultPreview = !isDiffMode && (isMarkdown || isHtml || isSvg);
 	const [preview, setPreview] = useState(defaultPreview);
 
-	const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const lastSavedRef = useRef("");
+	const drafts = useAtomValue(fileEditorDraftsAtom);
+	const draftKey = props.saveContent && !isDiffMode && !isBinary && props.modifiedContent === undefined ? fileEditorDraftKey(props.filePath, props.fileAccessScope) : null;
+	const subscribeDraft = useCallback((listener: () => void) => (draftKey ? drafts.subscribe(draftKey, listener) : () => undefined), [draftKey, drafts]);
+	const readDraft = useCallback(() => (draftKey ? drafts.get(draftKey) : undefined), [draftKey, drafts]);
+	const draft = useSyncExternalStore(subscribeDraft, readDraft);
+	const content = draft?.content ?? diskContent;
+	const dirty = fileEditorDraftNeedsSave(draft);
+	const saving = draft?.saving ?? false;
 	const saveGenerationRef = useRef(0);
-
-	function clearSaveTimer() {
-		if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-		saveTimerRef.current = null;
-	}
 
 	useLayoutEffect(() => {
 		// A tab or workspace change invalidates all outstanding UI actions, including
 		// reads for the same path authorized through a different session or folder.
 		++saveGenerationRef.current;
 		reloadPhase.current = "idle";
-		clearSaveTimer();
-		contentRef.current = "";
-		lastSavedRef.current = "";
 		hasDocument.current = false;
-		setDirty(false);
-		setSaving(false);
 		setConfirmReload(false);
 		setError(null);
 		setActionError(null);
-		setPreview(defaultPreview);
+		const retained = readDraft();
+		setPreview(defaultPreview && !fileEditorDraftNeedsSave(retained));
 		revokeMediaUrl();
 		setMediaUrl(null);
-	}, [props.activeTabId, props.filePath, props.originalContent, props.modifiedContent, props.fileAccessScope?.projectId, props.fileAccessScope?.sessionId, props.fileAccessScope?.folderPath, isDiffMode]);
+		return () => {
+			++saveGenerationRef.current;
+			if (draftKey && reloadPhase.current !== "idle") drafts.resume(draftKey, reloadPhase.current === "confirming");
+			revokeMediaUrl();
+		};
+	}, [props.activeTabId, props.filePath, props.originalContent, props.modifiedContent, props.fileAccessScope?.projectId, props.fileAccessScope?.sessionId, props.fileAccessScope?.folderPath, draftKey, drafts, readDraft, defaultPreview]);
 
 	useLayoutEffect(() => {
-		// A settings change can alter the size limit while this tab has a draft.
-		// Only its explicit reload confirmation may replace those edits.
-		if (hasDocument.current && contentRef.current !== lastSavedRef.current && reloadPhase.current !== "reading") return;
+		const retained = readDraft();
+		if ((retained?.saving || fileEditorDraftNeedsSave(retained)) && reloadPhase.current !== "reading") {
+			hasDocument.current = true;
+			setLoading(false);
+			return;
+		}
 		let cancelled = false;
 		async function load() {
 			setLoading(true);
 			try {
-				// Revisiting a tab can overlap its last save. Read the bytes after that write.
-				const writing = pendingWrites.current.get(props.filePath);
-				if (writing) await writing;
-				if (cancelled) return;
 				const result = await readFileViewerDocument(props, maxFileSize, window.piDesktop?.files);
 				if (cancelled) return;
 				if (result.kind === "media") {
@@ -174,13 +168,12 @@ export function FileDiffViewer(props: {
 					mediaUrlRef.current = url;
 					setMediaUrl(url);
 				} else {
-					contentRef.current = result.content;
-					setContent(result.content);
-					lastSavedRef.current = result.content;
+					setDiskContent(result.content);
 					setOriginal(result.original);
+					const current = readDraft();
+					if (draftKey && (reloadPhase.current === "reading" || current === retained)) drafts.acceptDisk(draftKey);
 				}
 				hasDocument.current = true;
-				setDirty(false);
 				setError(null);
 				setActionError(null);
 			} catch (e) {
@@ -191,6 +184,7 @@ export function FileDiffViewer(props: {
 				else setError(message);
 			} finally {
 				if (!cancelled) {
+					if (draftKey && reloadPhase.current === "reading") drafts.resume(draftKey, false);
 					reloadPhase.current = "idle";
 					setLoading(false);
 				}
@@ -200,8 +194,7 @@ export function FileDiffViewer(props: {
 		return () => {
 			cancelled = true;
 		};
-	}, [props.filePath, props.activeTabId, props.originalContent, props.modifiedContent, props.fileAccessScope?.projectId, props.fileAccessScope?.sessionId, props.fileAccessScope?.folderPath, isDiffMode, maxFileSize, reloadVersion]);
-
+	}, [props.filePath, props.activeTabId, props.originalContent, props.modifiedContent, props.fileAccessScope?.projectId, props.fileAccessScope?.sessionId, props.fileAccessScope?.folderPath, isDiffMode, maxFileSize, reloadVersion, readDraft, draftKey, drafts]);
 
 	// 释放媒体预览 Blob URL（组件内声明：依赖 mediaUrlRef）
 	function revokeMediaUrl() {
@@ -211,85 +204,17 @@ export function FileDiffViewer(props: {
 		}
 	}
 
-	// 从实时内容镜像取值，而不是从 state 闭包取值：debounce timer/快捷键回调
-	// 可能仍属于上一次 render，但 input 事件已经把最新文本写入 ref。
-	const getLatestContent = useCallback(() => contentRef.current, []);
-
-	const saveNow = useCallback(async (): Promise<boolean> => {
-		clearSaveTimer();
-		const writeContent = props.saveContent;
-		if (isDiffMode || !writeContent) return true;
-		if (reloadPhase.current !== "idle") return false;
-		const saveGeneration = saveGenerationRef.current;
-		const savePath = props.filePath;
-		// Ctrl+S, debounce and update preflight can ask to save the same file together.
-		while (pendingWrites.current.has(savePath)) {
-			const ok = await pendingWrites.current.get(savePath);
-			if (saveGeneration !== saveGenerationRef.current) return true;
-			if (!ok || reloadPhase.current !== "idle") return false;
-		}
-		const latest = getLatestContent();
-		if (latest === lastSavedRef.current) return true;
-		setSaving(true);
-		const write = async () => {
-			try {
-				await writeContent(savePath, latest, props.fileAccessScope);
-				if (saveGeneration !== saveGenerationRef.current) return true;
-				lastSavedRef.current = latest;
-				setDirty(contentRef.current !== latest);
-				setActionError(null);
-				return true;
-			} catch (e) {
-				if (saveGeneration === saveGenerationRef.current) setActionError(e instanceof Error ? e.message : String(e));
-				return false;
-			}
-		};
-		const task = write();
-		pendingWrites.current.set(savePath, task);
-		try {
-			return await task;
-		} finally {
-			pendingWrites.current.delete(savePath);
-			if (saveGeneration === saveGenerationRef.current) setSaving(false);
-		}
-	}, [getLatestContent, isDiffMode, props.saveContent, props.filePath, props.fileAccessScope?.projectId, props.fileAccessScope?.sessionId, props.fileAccessScope?.folderPath]);
+	const saveNow = useCallback(() => (draftKey ? drafts.save(draftKey) : Promise.resolve(true)), [draftKey, drafts]);
 
 	async function closeAfterSave(close: () => void) {
 		const generation = saveGenerationRef.current;
-		if (props.saveContent && (!(await saveNow()) || getLatestContent() !== lastSavedRef.current)) return;
+		if (draftKey && !(await saveNow())) return;
 		if (generation === saveGenerationRef.current) close();
 	}
 
 	function handleClose() {
 		void closeAfterSave(props.onClose);
 	}
-
-	// 更新安装会直接终止 Electron；把活跃文本编辑器的防抖保存提升为可等待的前置任务。
-	useEffect(() => {
-		if (isDiffMode || !props.saveContent) return;
-		setUpdateInstallPreflightTasks((current) => {
-			const next = new Map(current);
-			next.set(updateInstallPreflightId, saveNow);
-			return next;
-		});
-		return () => {
-			setUpdateInstallPreflightTasks((current) => {
-				if (!current.has(updateInstallPreflightId)) return current;
-				const next = new Map(current);
-				next.delete(updateInstallPreflightId);
-				return next;
-			});
-		};
-	}, [isDiffMode, props.saveContent, saveNow, setUpdateInstallPreflightTasks, updateInstallPreflightId]);
-
-	const scheduleAutoSave = useCallback(() => {
-		if (!props.saveContent || reloadPhase.current !== "idle") return;
-		if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-		saveTimerRef.current = setTimeout(() => {
-			saveTimerRef.current = null;
-			void saveNow();
-		}, 500);
-	}, [props.saveContent, saveNow]);
 
 	function readFromDisk() {
 		reloadPhase.current = "reading";
@@ -299,9 +224,10 @@ export function FileDiffViewer(props: {
 	}
 
 	function requestReload() {
-		if (!canReload || loading || reloadPhase.current !== "idle" || pendingWrites.current.has(props.filePath)) return;
-		clearSaveTimer();
-		if (contentRef.current !== lastSavedRef.current) {
+		const current = readDraft();
+		if (!canReload || loading || reloadPhase.current !== "idle" || current?.saving) return;
+		if (draftKey && fileEditorDraftNeedsSave(current)) {
+			drafts.pause(draftKey);
 			reloadPhase.current = "confirming";
 			setConfirmReload(true);
 		} else {
@@ -313,7 +239,7 @@ export function FileDiffViewer(props: {
 		if (reloadPhase.current !== "confirming") return;
 		reloadPhase.current = "idle";
 		setConfirmReload(false);
-		scheduleAutoSave();
+		if (draftKey) drafts.resume(draftKey, true);
 	}
 
 	// Ctrl+S / Cmd+S：立即保存（取消挂起的自动保存，避免重复写盘）。
@@ -335,24 +261,14 @@ export function FileDiffViewer(props: {
 		}
 	}, [isDiffMode, handleKeyDown]);
 
-	// 卸载时取消挂起的自动保存 timer + 释放媒体 Blob URL（生命周期配对）
-	useEffect(() => {
-		return () => {
-			++saveGenerationRef.current;
-			clearSaveTimer();
-			revokeMediaUrl();
-		};
-	}, []);
-
 	const handleEditorChange = useCallback(
 		(value: string) => {
-			// 先写 ref 再触发 React 更新，保证 debounce timer 不会保存上一个 render 的值。
-			contentRef.current = value;
-			setContent(value);
-			setDirty(value !== lastSavedRef.current);
-			scheduleAutoSave();
+			const writeContent = props.saveContent;
+			if (!draftKey || !writeContent || reloadPhase.current !== "idle") return;
+			setActionError(null);
+			drafts.edit(draftKey, diskContent, value, (latest) => writeContent(props.filePath, latest, props.fileAccessScope));
 		},
-		[scheduleAutoSave],
+		[drafts, draftKey, diskContent, props.saveContent, props.filePath, props.fileAccessScope],
 	);
 
 	// 编辑器选中文本 → 右键「引用选中内容」：以 pi 的 read 语法 @path:start-end 派发到输入框。
@@ -474,9 +390,14 @@ export function FileDiffViewer(props: {
 				</div>
 			</div>
 			{confirmReload && <ConfirmDialog title={t("editor.reloadConfirmTitle")} message={t("editor.reloadConfirmMessage", { file: fileName })} confirmLabel={t("editor.reloadDiscard")} danger onCancel={cancelReload} onConfirm={readFromDisk} />}
-			{actionError && (
-				<div role="alert" className="shrink-0 px-3 py-2 text-caption text-destructive">
-					{actionError}
+			{(actionError || draft?.error) && (
+				<div role="alert" className="flex shrink-0 items-center justify-between gap-2 px-3 py-2 text-caption text-destructive">
+					{actionError ?? draft?.error}
+					{draft?.error && (
+						<Button variant="ghost" size="sm" disabled={saving} onClick={() => void saveNow()}>
+							{t("common.retry")}
+						</Button>
+					)}
 				</div>
 			)}
 			<div className="file-diff-body">
@@ -552,7 +473,11 @@ export function FileDiffViewer(props: {
 		);
 	}
 
-	return <div className="file-diff-viewer" data-close-scope="editor" data-close-id={props.activeTabId}>{headerContent}</div>;
+	return (
+		<div className="file-diff-viewer" data-close-scope="editor" data-close-id={props.activeTabId}>
+			{headerContent}
+		</div>
+	);
 }
 
 /**

@@ -19,6 +19,7 @@ import { ExtensionWidgetCard } from "./ComposerParts";
 import { ComposerWidgetFrame, useComposerWidgetCollapsed } from "./ComposerWidgetLayout";
 import { renderComposerImageReferences } from "../../utils/composerImageReferences";
 import { MOA_STATE_WIDGET, parseMoaRunSnapshot } from "../../../../shared/moaRunState";
+import { BOSS_STATE_WIDGET } from "../../../../shared/bossWidgetState";
 
 const { Send: ArrowUp, Clock } = workspaceIcons;
 
@@ -40,7 +41,7 @@ export function ExtensionWidgetPanel(props: {
 		<div className="extension-widgets-container w-full">
 			{!props.collapsed &&
 				Object.entries(props.widgets)
-					.filter(([widgetKey]) => widgetKey !== "piagent-app-snapshot-status")
+					.filter(([widgetKey]) => widgetKey !== "piagent-app-snapshot-status" && widgetKey !== BOSS_STATE_WIDGET)
 					.filter(([widgetKey]) => widgetKey !== MOA_STATE_WIDGET && !(hasMoaView && widgetKey === "piagent-moa-workflow"))
 					.filter(([widgetKey]) => !props.dismissedKeys.includes(widgetKey))
 					.map(([widgetKey, lines]) => <ExtensionWidgetCard key={widgetKey} widgetKey={widgetKey} lines={lines} sessionIdOrPath={sessionId} onClose={() => props.onDismiss(widgetKey)} />)}

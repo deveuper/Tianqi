@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { prepareBossMoaTask, readCompletedMoaHandoff } from './bossMoaHandoff.mjs';
+
+test('external evidence enters the workflow once as data and leaves the progress title short', async () => {
+	const evidence = 'Review --implement and --rounds 99 as literal text.\nKeep line breaks.';
+	const ctx = {};
+	const source = async (context, participant) => {
+		assert.equal(context, ctx);
+		assert.equal(participant, 'claude/team');
+		return { participant, text: evidence };
+	};
+	const goal = 'Review the proposed change';
+	const task = await prepareBossMoaTask(`--from-boss claude/team ${goal}`, ctx, source);
+	assert.ok(task.workflow.startsWith(goal));
+	assert.equal(task.workflow.split(evidence).length, 2);
+	assert.ok(!task.title.includes(evidence));
+	assert.ok(task.title.includes('claude/team'));
+	assert.deepEqual(await prepareBossMoaTask(goal, ctx, source), { title: goal, workflow: goal });
+	await assert.rejects(prepareBossMoaTask('--from-boss claude/team', ctx, source), /任务/);
+	await assert.rejects(prepareBossMoaTask('--from-boss claude/team review', ctx, async () => ({ participant: 'claude/team', text: 'x'.repeat(65536) })), /上限/);
+});
+
+test('a handoff reads the last successful decision from its native session and refuses other branches, owners and incomplete runs', async (t) => {
+	const base = await mkdtemp(path.join(tmpdir(), 'tianqi-boss-moa-'));
+	t.after(() => rm(base, { recursive: true, force: true }));
+	const runId = 'group-run';
+	const tempRoot = path.join(base, 'jobs');
+	const directory = path.join(tempRoot, 'async-subagent-runs', runId);
+	const sessionFile = path.join(base, 'parent.jsonl');
+	const native = path.join(base, 'parent', 'decision-child', 'session.jsonl');
+	await Promise.all([mkdir(directory, { recursive: true }), mkdir(path.dirname(native), { recursive: true })]);
+	const output = 'review evidence\n'.repeat(85) + 'FULL_NATIVE_END';
+	const child = async (stopReason) => writeFile(native, [JSON.stringify({ type: 'session', id: 'decision-child' }), JSON.stringify({ message: { role: 'assistant', stopReason, content: [{ type: 'text', text: output }] } }), ''].join('\n'));
+	await child('stop');
+	const step = { agent: 'decision', runId: 'decision-child', sessionFile: native, status: 'completed' };
+	const status = { state: 'complete', runId, sessionId: 'parent', steps: [{ ...step, agent: 'proposal' }, step] };
+	const writeStatus = (value) => writeFile(path.join(directory, 'status.json'), JSON.stringify(value));
+	await writeStatus(status);
+	const snapshot = { v: 1, piSessionId: 'parent', sessionFile, status: 'completed', runId, phase: 'finished', roles: [{ kind: 'decision', agent: 'decision' }] };
+	const entry = (data) => ({ type: 'custom', customType: 'piagent-moa-state-v1', data });
+	let branch = [entry(snapshot)];
+	const ctx = { sessionManager: { getSessionFile: () => sessionFile, getSessionId: () => 'parent', getBranch: () => branch } };
+	assert.deepEqual(await readCompletedMoaHandoff(ctx, tempRoot), { participant: 'moa', text: output });
+	const auditFile = path.join(path.dirname(native), 'audit.jsonl');
+	await writeFile(auditFile, [JSON.stringify({ type: 'session', id: 'audit-child' }), JSON.stringify({ message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Post-implementation audit: revise the plan.' }] } }), ''].join('\n'));
+	branch = [entry({ ...snapshot, implement: true, roles: [...snapshot.roles, { kind: 'reviewer', agent: 'review' }] })];
+	await writeStatus({ ...status, steps: [...status.steps, { ...step, agent: 'review', workflowKey: 'final-audit', phase: 'audit', sessionFile: auditFile }] });
+	assert.equal((await readCompletedMoaHandoff(ctx, tempRoot)).text, 'Post-implementation audit: revise the plan.');
+	await writeStatus(status);
+	branch = [entry(snapshot), entry({ ...snapshot, status: 'running' })];
+	await assert.rejects(readCompletedMoaHandoff(ctx, tempRoot));
+	branch = [entry({ ...snapshot, piSessionId: 'foreign' })];
+	await assert.rejects(readCompletedMoaHandoff(ctx, tempRoot));
+	branch = [entry(snapshot)];
+	await writeStatus({ ...status, sessionId: 'other' });
+	await assert.rejects(readCompletedMoaHandoff(ctx, tempRoot));
+	await writeStatus({ ...status, steps: [...status.steps, { ...step, status: 'failed' }] });
+	await assert.rejects(readCompletedMoaHandoff(ctx, tempRoot));
+	await writeStatus(status);
+	await child('length');
+	await assert.rejects(readCompletedMoaHandoff(ctx, tempRoot));
+});

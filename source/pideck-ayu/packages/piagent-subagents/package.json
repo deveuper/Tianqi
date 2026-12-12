@@ -1,0 +1,8 @@
+{
+  "name": "piagent-subagents",
+  "version": "0.72.1-local.3",
+  "private": true,
+  "type": "module",
+  "description": "PiAgent local MoA orchestration extension for the official Pi runtime",
+  "pi": { "extensions": ["./index.ts"] }
+}

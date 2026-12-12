@@ -1,3 +1,5 @@
+import { isBossCommand } from "../../shared/piExtensionCommands";
+
 export type SendShortcut = "enter-send" | "ctrl-enter-send" | "shift-enter-send";
 
 export type ComposerEnterIntent = "ignore" | "newline" | "send";
@@ -51,6 +53,15 @@ export function prefixTaskCommand(draft: string, command: "goal" | "goal-direct"
 	if (command === "moa-config") return "/moa config ";
 	const objective = draft.trimStart().replace(/^\/(?:goal(?:-direct)?|moa)(?=\s|$)\s*/, "");
 	return `/${command} ${objective}`;
+}
+
+export type BossComposerRoute = { target: string; from?: string };
+
+/** Replace only the routing part when the user switches recipients in the composer. */
+export function prefixBossHandoff(draft: string, route: BossComposerRoute): string {
+	const objective = draft.replace(/^\s*\/(?:boss\s+run\s+(?:codex|claude|dsh|zcode)(?:\/[a-z0-9_-]+)?(?:\s+--from\s+\S+)?|moa\s+--from-boss\s+\S+)(?=\s|$)\s*/, "");
+	const prefix = route.target === "moa" ? `/moa --from-boss ${route.from}` : `/boss run ${route.target}${route.from ? ` --from ${route.from}` : ""}`;
+	return `${prefix} ${objective}`;
 }
 
 /**
@@ -203,6 +214,7 @@ function stripFrontmatter(raw: string): string {
  *   模板改名或删除后稳定还原为 `/模板名` chip（不依赖当前模板列表）
  */
 export function expandPromptTemplates(message: string, templates: PromptTemplateInfo[]): { message: string; description?: string; emptyTemplateName?: string } {
+	if (isBossCommand(message)) return { message };
 	if (!templates.length || !message.includes("/")) return { message };
 
 	// 按 name 长度降序排序，确保正则交替时最长匹配优先

@@ -1,6 +1,7 @@
 import { useSetAtom, useStore } from "jotai";
 import { useRef } from "react";
 import type { ComposerAgentMode, ImageContent, SendSessionPromptInput, SendSessionPromptResult, SessionRuntimeTarget } from "../../../shared/types";
+import { isImmediateBossControl } from "../../../shared/piExtensionCommands";
 import { classifyComposerSlashCommand } from "../utils/composerSlashCommand";
 import { moaDisplayCommand } from "../../../shared/moaTemplates";
 import {
@@ -195,8 +196,27 @@ export function useSessionSend(options: UseSessionSendOptions) {
 		restoreRejectedSnapshot(targetSessionId, message, imageSnapshot, quoteSnapshot);
 	}
 
-	return async function sendSessionPrompt(streamingBehavior?: "steer" | "followUp", overrideText?: string, overrideWireText?: string) {
+	return async function sendSessionPrompt(streamingBehavior?: "steer" | "followUp", overrideText?: string, overrideWireText?: string, expectedBossRuntime?: SendSessionPromptInput["expectedRuntime"]) {
 		const sourceSessionId = options.sessionId;
+		// Menu controls can arrive while another prompt still owns the composer.
+		// Send them to an already active Pi without touching its draft or send state.
+		const controlRuntime = store.get(sessionRuntimeByIdAtom)[sourceSessionId];
+		const currentBossRuntime = controlRuntime?.agentId && (controlRuntime.status === "idle" || controlRuntime.status === "running") && controlRuntime.backend !== "dsh" && controlRuntime.backend !== "imagegen" ? { agentId: controlRuntime.agentId, runtimeGeneration: controlRuntime.runtimeGeneration } : undefined;
+		const isBossControl = overrideText && isImmediateBossControl(overrideText);
+		if (expectedBossRuntime && (!isBossControl || expectedBossRuntime.agentId !== currentBossRuntime?.agentId || expectedBossRuntime.runtimeGeneration !== currentBossRuntime.runtimeGeneration)) {
+			options.showError?.(t("sessionCommand.runtimeChanged"), 4000);
+			return false;
+		}
+		if (isBossControl && currentBossRuntime) {
+			try {
+				const result = await options.sendPrompt({ sessionId: sourceSessionId, requestId: crypto.randomUUID(), message: overrideText.trim(), requiredExtensionCommand: "boss", streamingBehavior: "steer", expectedRuntime: expectedBossRuntime ?? currentBossRuntime });
+				if (!result.accepted) options.showError?.(result.error || t("boss.controlFailed"), 4000);
+				return result.accepted;
+			} catch (error) {
+				options.showError?.(error instanceof Error ? error.message : String(error), 4000);
+				return false;
+			}
+		}
 		if (sendingSessionIdsRef.current.has(sourceSessionId)) return;
 		const pendingSend = store.get(sessionSendStateByIdAtom)?.[sourceSessionId];
 		if (pendingSend?.status === "sending" || pendingSend?.status === "activating") return;
@@ -320,7 +340,7 @@ export function useSessionSend(options: UseSessionSendOptions) {
 				return;
 			}
 		}
-		const usesLocalQueue = Boolean(options.enqueue && (streamingBehavior === "steer" || streamingBehavior === "followUp"));
+		const usesLocalQueue = Boolean(options.enqueue && !isImmediateBossControl(wireMessage) && (streamingBehavior === "steer" || streamingBehavior === "followUp"));
 
 		// 首次发送的运行时启动可能包含 spawn/get_state/会话绑定；先发布用户可见状态，
 		// 让输入反馈与后台准备解耦，避免用户把冷启动时间误判成点击无效。
@@ -432,7 +452,7 @@ export function useSessionSend(options: UseSessionSendOptions) {
 		// through the appropriate flush path based on behavior:
 		//   steer    → flushQueuedSteerPrompts (while agent is busy)
 		//   followUp → flushNextQueuedPrompt (when agent becomes idle)
-		if (options.enqueue && (streamingBehavior === "steer" || streamingBehavior === "followUp")) {
+		if (usesLocalQueue && options.enqueue && (streamingBehavior === "steer" || streamingBehavior === "followUp")) {
 			let queuedMessage = wireMessage;
 			if (/^\/moa\s/.test(wireMessage.trim()) && options.prepareMessage) {
 				try {

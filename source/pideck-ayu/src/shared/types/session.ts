@@ -357,11 +357,13 @@ export type SendPromptInput = {
 };
 
 /** 主进程完成 pi prompt 预检后的明确接收结果。 */
-export type SendPromptResult = { accepted: true } | ({ accepted: false; error: string; delivery?: "rejected" } & I18nDescriptor) | ({ accepted: false; error: string; delivery: "unknown" } & I18nDescriptor);
+export type SendPromptResult = { accepted: true; persistedPiSession?: { id: string; filePath: string } } | ({ accepted: false; error: string; delivery?: "rejected" } & I18nDescriptor) | ({ accepted: false; error: string; delivery: "unknown" } & I18nDescriptor);
 
 export type SendSessionPromptInput = Omit<SendPromptInput, "agentId"> & {
 	sessionId: string;
 	requestId: string;
+	/** Controls originating from a live view can only address the instance shown in that view. */
+	expectedRuntime?: Pick<SessionRuntimeTarget, "agentId" | "runtimeGeneration">;
 };
 
 export type SendSessionPromptResult = SendPromptResult & {

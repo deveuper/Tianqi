@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { app, shell } from "electron";
 import { closeSync, existsSync, openSync, readSync } from "node:fs";
-import { appendFile, mkdir, open as openFile, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, open as openFile, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { basename as posixBasename, dirname as posixDirname, isAbsolute as posixIsAbsolute, join as posixJoin } from "node:path/posix";
 import type { ArchivedPiSession, ChatMessage, ChatRole, SessionSummary } from "../../shared/types";
@@ -815,33 +815,38 @@ export class SessionScanner {
 		const hostPath = this.hostPathFor(filePath);
 		const head = await this.readFileHeadNative(hostPath, 4096);
 
-		// 模式 1：旧版私有头行（只会出现在文件头部区域；中后段同类行不阻塞 pi 加载，
-		// 留待重命名时一并清理，与既有行为一致）
-		if (hasLegacySessionNameLine(head)) {
-			// 修复需要整文件重写：先过体量护栏，超限抛可读错误（大会话整读会 abort 主进程）
-			await this.assertInMemoryReadSafe(hostPath);
-			const raw = await readFile(hostPath, "utf8");
-			const stripped = stripLegacySessionNameLine(raw);
-			if (stripped === raw) return false;
-			await writeFile(hostPath, stripped, "utf8");
-			return true;
+		const legacy = hasLegacySessionNameLine(head);
+		if (!legacy && tryRestorePathGluedHeader(head) === null) return false;
+		const before = await lstat(hostPath);
+		if (!before.isFile() || before.nlink > 1) return false;
+		await this.assertInMemoryReadSafe(hostPath);
+		const raw = await readFile(hostPath, "utf8");
+		let output: string;
+		if (legacy) {
+			output = stripLegacySessionNameLine(raw);
+		} else {
+			// 重新核实整读后的首行，保留其余内容及原换行符。
+			const restored = tryRestorePathGluedHeader(raw);
+			if (restored === null) return false;
+			output = raw.replace(/^[^\n]*/, () => restored);
 		}
+		if (!output || output === raw) return false;
 
-		// 模式 2：首行路径粘连（.jsonl{ + 合法 session header，见 tryRestorePathGluedHeader）
-		const restoredFirstLine = tryRestorePathGluedHeader(head);
-		if (restoredFirstLine !== null) {
-			await this.assertInMemoryReadSafe(hostPath);
-			const raw = await readFile(hostPath, "utf8");
-			// 只重写第一行；其余行原样保留（含空行与末尾结构）
-			const lines = raw.split(/\r?\n/);
-			if (lines[0] === restoredFirstLine) return false;
-			lines[0] = restoredFirstLine;
-			const output = lines.join("\n");
-			await writeFile(hostPath, output, "utf8");
+		const temporary = join(dirname(hostPath), ".session-repair-" + randomUUID() + ".tmp");
+		try {
+			await writeFile(temporary, output, { encoding: "utf8", flag: "wx", flush: true, mode: before.mode & 0o777 });
+			const current = await lstat(hostPath);
+			if (before.dev !== current.dev || before.ino !== current.ino || before.size !== current.size ||
+				before.mtimeMs !== current.mtimeMs || before.ctimeMs !== current.ctimeMs) {
+				await rm(temporary, { force: true });
+				return false;
+			}
+			await rename(temporary, hostPath);
 			return true;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") await rm(temporary, { force: true }).catch(() => {});
+			throw error;
 		}
-
-		return false;
 	}
 
 	/** 读取本地文件前 maxBytes 字节（用于会话文件头部快速探测，避免大文件全量读）。 */

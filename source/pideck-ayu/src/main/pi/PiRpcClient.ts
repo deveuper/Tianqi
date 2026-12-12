@@ -57,8 +57,10 @@ export class PiRpcClient extends EventEmitter {
 	private buffer = "";
 	private readonly decoder = new StringDecoder("utf8");
 	private readonly pending = new Map<string, PendingRequest>();
-	/** 大行按到达顺序排队，保证同一 client 的 response/event 不乱序。 */
-	private parseQueue: Promise<void> = Promise.resolve();
+	/** 大行让出事件循环时，后来的小行也必须等待。空队列时仍同步派发流式 token。 */
+	private readonly parseQueue: string[] = [];
+	private parseOffset = 0;
+	private parseScheduled = false;
 	/**
 	 * close() 后 client 为终态：pi 已死/从未起来，再写 stdin 只会拿到
 	 * ERR_STREAM_DESTROYED（未监听的 stream error 会变成 uncaughtException），
@@ -116,6 +118,8 @@ export class PiRpcClient extends EventEmitter {
 		if (this.closed) return;
 		this.closed = true;
 		this.closeReason = error ?? null;
+		// 已完整收到的响应可能还在等下一次 setImmediate。
+		this.flushParsedLines();
 		for (const [id, pending] of this.pending) {
 			pending.clearTimer();
 			pending.reject(error ?? new Error(`RPC client closed before response: ${id}`));
@@ -134,6 +138,7 @@ export class PiRpcClient extends EventEmitter {
 	}
 
 	private consumeChunk(chunk: Buffer | string) {
+		if (this.closed) return;
 		this.buffer += typeof chunk === "string" ? chunk : this.decoder.write(chunk);
 		// 行缓冲硬上限：超限说明 stdout 已被无换行的失控输出污染，继续累积只会 OOM。
 		// 丢弃整段缓冲并按协议错误上报（AgentManager 会转 agentsLog + appLogger），
@@ -148,6 +153,7 @@ export class PiRpcClient extends EventEmitter {
 	}
 
 	private consumeEnd() {
+		if (this.closed) return;
 		this.buffer += this.decoder.end();
 		if (this.buffer.length > 0) {
 			this.handleLine(this.buffer.endsWith("\r") ? this.buffer.slice(0, -1) : this.buffer);
@@ -169,21 +175,33 @@ export class PiRpcClient extends EventEmitter {
 
 	private handleLine(line: string) {
 		if (!line.trim()) return;
-		// 小行仍同步解析，保持流式 token 低延迟；大行（get_entries / 巨型事件）让出事件循环，
-		// 关窗/设置 IPC 才能在 JSON.parse 完成前被处理。
-		if (line.length > LARGE_RPC_LINE_PARSE_CHARS) {
-			this.parseQueue = this.parseQueue.then(
-				() =>
-					new Promise<void>((resolve) => {
-						setImmediate(() => {
-							this.dispatchParsedLine(line);
-							resolve();
-						});
-					}),
-			);
+		if (this.closed) return;
+		if (!this.parseScheduled && line.length <= LARGE_RPC_LINE_PARSE_CHARS) {
+			this.dispatchParsedLine(line);
 			return;
 		}
-		this.dispatchParsedLine(line);
+		this.parseQueue.push(line);
+		if (this.parseScheduled) return;
+		this.parseScheduled = true;
+		setImmediate(() => this.flushParsedLines());
+	}
+
+	private flushParsedLines() {
+		// 每次只处理一个大行和有限的短行，避免工具输出挤占整个主进程。
+		let count = 0;
+		while (this.parseOffset < this.parseQueue.length) {
+			const line = this.parseQueue[this.parseOffset];
+			if (!this.closed && count > 0 && (count >= 128 || line.length > LARGE_RPC_LINE_PARSE_CHARS)) {
+				setImmediate(() => this.flushParsedLines());
+				return;
+			}
+			this.parseQueue[this.parseOffset++] = "";
+			count++;
+			this.dispatchParsedLine(line);
+		}
+		this.parseOffset = 0;
+		this.parseQueue.length = 0;
+		this.parseScheduled = false;
 	}
 
 	private dispatchParsedLine(line: string) {

@@ -9,6 +9,7 @@ import type {
 	AgentGatewayCapability,
 	AgentRuntimeState,
 	AgentTab,
+	AgentUiRequest,
 	AppSettings,
 	AvailableModel,
 	ChatMessage,
@@ -31,10 +32,12 @@ import type {
 	SessionTodoSnapshot,
 } from "../../shared/types";
 import { ipcChannels } from "../../shared/ipc";
+import { BOSS_STATE_WIDGET, parseBossWidgetState } from "../../shared/bossWidgetState";
 import { resolveGoalControlCommand } from "../../shared/goalCommands";
 import { readPiGoalProjection } from "./piGoalProjection";
 import { formatSessionModelLabel } from "../../shared/modelDisplayName";
 import { encodeHostPromptDisplay, readHostPromptDisplay } from "./hostPromptDisplay";
+import { isBossCommand, isBossSessionInit, isImmediateBossControl } from "../../shared/piExtensionCommands";
 import { projectWorkspacePrompt } from "../../shared/projectWorkspace";
 import { collectSessionFileChanges } from "../../shared/fileChanges";
 import { COMPACT_CANCELLED_BY_OWNER, COMPACT_CANCELLED_BY_USER_ABORT, COMPACT_HOOK_REJECT_MAX_MS, COMPACT_OBSERVATION_MAX_AGE_MS, COMPACT_ROUTED_TO_OWNER, COMPACT_USER_ABORT_WINDOW_MS, COMPACT_WAIT_TIMEOUT } from "../../shared/compactFeedback";
@@ -206,7 +209,7 @@ export class AgentManager {
 	/**
 	 * displayWindowStartByAgent 最近一次重算时的数组长度。
 	 * 流式期 assistant/tool 更新不改变轮次边界，flush 若长度未变可跳过 findTurnPageStart 的
-	 * O(n) map/scan；只有 append/截断/重载等长度变化才重算，降低 50ms flush 的分配频率。
+	 * O(n) map/scan；长度变化或截断后的旧游标越界时才重算。
 	 */
 	private readonly displayWindowComputedLengthByAgent = new Map<string, number>();
 	/**
@@ -745,7 +748,10 @@ export class AgentManager {
 		} else {
 			process = this.createPiProcess(options.projectPath, options.sessionPath, options.deckSessionId, settingsOverride, options.workspace);
 		}
-		if (runtime) runtime.process = process;
+		if (runtime) {
+			if (existing && existing !== process) this.clearBossWidget(existing);
+			runtime.process = process;
+		}
 		process.on("version-check", (payload) => {
 			void this.appLogger?.info("agent", "Pi version check completed", {
 				agentId,
@@ -943,7 +949,7 @@ export class AgentManager {
 		windowStartFilePos?: number;
 	} {
 		const all = this.messages.get(agentId) ?? [];
-		const windowStart = Math.min(Math.max(0, this.displayWindowStartByAgent.get(agentId) ?? 0), all.length);
+		const windowStart = this.resolveDisplayWindowStart(agentId, all);
 		const fileVersion = this.sessionFileVersionByAgent.get(agentId);
 		// 窗口前若存在系统摘要卡片（压缩/分支），prepend 回来——压缩卡片插在数组最前，
 		// 不 prepend 会被窗口 slice 切掉（与 buildMessageFlushPayload 全量分支同一约定）。
@@ -1391,6 +1397,14 @@ export class AgentManager {
 		);
 	}
 
+	/** 激活与推送共用窗口坐标。截断后重新追加可能回到缓存长度，旧游标仍然越界。 */
+	private resolveDisplayWindowStart(agentId: string, messages: ChatMessage[]): number {
+		if (messages.length === 0) return 0;
+		const cachedStart = this.displayWindowStartByAgent.get(agentId) ?? 0;
+		if (cachedStart >= 0 && cachedStart < messages.length && this.displayWindowComputedLengthByAgent.get(agentId) === messages.length) return cachedStart;
+		return this.computeDisplayWindowStart(messages);
+	}
+
 	private reloadMessagesAfterCompaction(agentId: string) {
 		if (this.compactionReloadInFlight.has(agentId)) return;
 		this.compactionReloadInFlight.add(agentId);
@@ -1716,16 +1730,37 @@ export class AgentManager {
 		// literal display text; only explicit, distinct agentMessage carries host data.
 		const agentMessage = requestedAgentMessage === trimmed && readHostPromptDisplay(trimmed) ? encodeHostPromptDisplay(trimmed, trimmed) : requestedAgentMessage;
 		const isMoaCommand = /^\/moa(?:\s|$)/.test(agentMessage);
-		const requiredExtensionCommand = isMoaCommand ? "moa" : input.requiredExtensionCommand;
+		const requiredExtensionCommand = isBossCommand(trimmed) || isBossCommand(agentMessage) ? "boss" : isMoaCommand ? "moa" : input.requiredExtensionCommand;
+		const immediateBossControl = requiredExtensionCommand === "boss" && isImmediateBossControl(agentMessage);
+		const assertBossRuntime = requiredExtensionCommand === "boss" && (immediateBossControl || isBossSessionInit(agentMessage)) ? this.captureRuntimeGuard(input.agentId, runtime) : undefined;
 		let guardedExtensionCommand = false;
 		if (requiredExtensionCommand !== undefined) {
 			const expected = requiredExtensionCommand;
-			if (!/^[\w:-]+$/.test(expected) || (isMoaCommand ? agentMessage.split(/\s+/, 1)[0] !== "/moa" : trimmed.split(/\s+/, 1)[0] !== `/${expected}` || agentMessage !== trimmed || hasImages)) {
+			// Pi splits the command name on an ASCII space. Do not forward a visually
+			// similar tab/newline command as an ordinary paid model turn.
+			if (expected === "boss" && !/^\/boss(?: |$)/.test(agentMessage)) return { accepted: false, error: "请在 /boss 和操作名称之间使用一个普通空格。" };
+			if (!/^[\w:-]+$/.test(expected) || (expected === "moa" && isMoaCommand ? agentMessage.split(/\s+/, 1)[0] !== "/moa" : trimmed.split(/\s+/, 1)[0] !== `/${expected}` || agentMessage !== trimmed || hasImages)) {
 				return { accepted: false, error: "扩展命令与请求不匹配" };
 			}
 			guardedExtensionCommand = await this.promptMatchesRegisteredExtensionCommand(runtime, isMoaCommand ? agentMessage : trimmed);
 			if (!guardedExtensionCommand || this.agents.get(input.agentId) !== runtime || !runtime.process.isRunning()) {
 				return { accepted: false, error: `扩展命令 /${expected} 当前不可用，请先安装或启用对应扩展` };
+			}
+			try {
+				assertBossRuntime?.();
+			} catch {
+				return { accepted: false, error: "Pi 会话已切换，请在当前会话重新操作。" };
+			}
+			if (immediateBossControl) {
+				// This control can arrive during an unrelated model turn or approval question.
+				// The owning extension handles it immediately and publishes the resulting state.
+				try {
+					const reply = await runtime.process.client.request({ type: "prompt", message: agentMessage }, this.settingsStore.get().rpcTimeout);
+					assertBossRuntime?.();
+					return reply.success ? { accepted: true } : { accepted: false, error: "Pi 拒绝了这次 Boss 操作。" };
+				} catch {
+					return { accepted: false, delivery: "unknown", error: "Boss 操作结果尚未确认，请查看当前交接状态。" };
+				}
 			}
 		}
 		// 允许只有图片没有文字的情况发送
@@ -1849,6 +1884,8 @@ export class AgentManager {
 				};
 			}
 
+			const accepted = assertBossRuntime ? await this.syncBossSessionIdentity(input.agentId, runtime, assertBossRuntime) : { accepted: true as const };
+			if (!accepted.accepted) return accepted;
 			if (promptIsExtensionCommand) {
 				// 机制：Pi 扩展命令可在 prompt 阶段直接执行并返回，不进入 agent run。
 				// 证据：@earendil-works/pi-coding-agent/dist/core/agent-session.js 中 AgentSession.prompt()
@@ -1856,7 +1893,7 @@ export class AgentManager {
 				// 推导：不能等 agent_end；只有 Pi get_state 明确报告无剩余工作时才恢复 idle。
 				this.scheduleIdleCheckAfterExtensionCommand(input.agentId);
 			}
-			return { accepted: true };
+			return accepted;
 		} catch (error) {
 			const errorMessage = error instanceof Error ? error.message : String(error);
 			// prompt RPC 调用前已通过同步 write() 写入 pi stdin；此处所有异常都只说明
@@ -1879,6 +1916,43 @@ export class AgentManager {
 				i18nKey: "diagnostic.promptDeliveryUnknown",
 				debugDetails: errorMessage,
 			};
+		}
+	}
+
+	private async syncBossSessionIdentity(agentId: string, runtime: AgentRuntime, assertCurrentRuntime: () => void): Promise<SendPromptResult> {
+		try {
+			assertCurrentRuntime();
+			const response = await runtime.process.client.request({ type: "get_state" }, Math.min(this.rpcTimeoutMs, 10_000));
+			assertCurrentRuntime();
+			const state = isRecord(response.data) ? response.data : undefined;
+			if (!response.success || !runtime.process.isRunning() || typeof state?.sessionId !== "string" || !state.sessionId.trim() || typeof state.sessionFile !== "string" || !state.sessionFile.trim()) {
+				throw new Error(response.error ?? "Pi did not report a persisted session identity");
+			}
+			const sessionPath = this.normalizeSessionPathFromPi(state.sessionFile, runtime.tab.cwd, runtime.tab.sessionEnvironment ?? "native");
+			if (!sessionPath || !(await stat(this.toSessionHostPath(sessionPath))).isFile()) throw new Error("Pi session file was not persisted");
+			assertCurrentRuntime();
+			if (runtime.tab.sessionId !== state.sessionId || runtime.tab.sessionPath !== sessionPath) {
+				this.pendingAutomaticTitles.delete(agentId);
+				runtime.tab.sessionId = state.sessionId;
+				runtime.tab.sessionPath = sessionPath;
+				this.emitState();
+			}
+			return { accepted: true, persistedPiSession: { id: state.sessionId, filePath: sessionPath } };
+		} catch (error) {
+			const debugDetails = error instanceof Error ? error.message : String(error);
+			const message = "Pi 已接收 Boss 启用命令，但无法确认会话文件。请检查当前会话，必要时重启 Agent。";
+			void this.appLogger?.warn("agent", "Boss session identity could not be confirmed", { agentId, error: debugDetails });
+			try {
+				assertCurrentRuntime();
+			} catch {
+				return { accepted: false, delivery: "unknown", error: "Pi 会话已切换，无法确认 Boss 启用结果。", debugDetails };
+			}
+			// Prevent the coordinator from attaching the pre-command file after
+			// Pi accepted a command that may already have replaced that session.
+			runtime.tab.status = "error";
+			this.addMessage(agentId, "error", message, { debugDetails });
+			this.emitState();
+			return { accepted: false, delivery: "unknown", error: message, debugDetails };
 		}
 	}
 
@@ -2644,6 +2718,42 @@ export class AgentManager {
 	 */
 	async publishRuntimeState(agentId: string): Promise<void> {
 		await this.emitRuntimeState(agentId);
+		const runtime = this.agents.get(agentId);
+		const widget = this.getBossWidget(agentId);
+		if (runtime && widget) {
+			// Startup widgets arrive before the catalog can bind this process. Replay
+			// after binding, with the live tab status needed by the consumer.
+			this.emit(ipcChannels.agentsState, [runtime.tab]);
+			this.emit(ipcChannels.agentsUiRequest, widget);
+		}
+	}
+
+	private readonly bossWidgets = new WeakMap<PiProcess, AgentUiRequest>();
+
+	/** Latest public Boss UI snapshot owned by the current running Pi process. */
+	getBossWidget(agentId: string): AgentUiRequest | undefined {
+		const process = this.agents.get(agentId)?.process;
+		if (!process) return undefined;
+		const widget = this.bossWidgets.get(process);
+		return widget && process.isRunning() ? widget : undefined;
+	}
+
+	private clearBossWidget(process: PiProcess): void {
+		const previous = this.bossWidgets.get(process);
+		if (!previous) return;
+		this.bossWidgets.delete(process);
+		if (this.agents.get(previous.agentId)?.process === process) this.emit(ipcChannels.agentsUiRequest, { ...previous, widgetLines: undefined });
+	}
+
+	private async requestRuntimeSessionChange(process: PiProcess, request: Record<string, unknown>, timeout: number): Promise<RpcResponse> {
+		const previous = this.bossWidgets.get(process);
+		const reply = await process.client.request(request, timeout);
+		// A successful context change needs its own widget. Preserve any snapshot
+		// already emitted by the new context before Pi acknowledged the request.
+		if (previous && reply.success && !(isRecord(reply.data) && reply.data.cancelled === true) && this.bossWidgets.get(process) === previous) {
+			this.clearBossWidget(process);
+		}
+		return reply;
 	}
 
 	async cycleModel(agentId: string) {
@@ -2917,7 +3027,8 @@ export class AgentManager {
 	}
 
 	private async requestSessionReload(runtime: AgentRuntime, file: SessionFileRef): Promise<void> {
-		const response = await runtime.process.client.request(
+		const response = await this.requestRuntimeSessionChange(
+			runtime.process,
 			{
 				type: "switch_session",
 				sessionPath: file.protocolPath,
@@ -3476,7 +3587,7 @@ export class AgentManager {
 		const runtime = this.requireRuntime(agentId);
 		// Pi changes its own session identity during a successful fork; the owning runtime must still be unchanged.
 		const assertCurrentRuntime = this.captureRuntimeGuard(agentId, runtime, { allowPiSessionReplacement: true });
-		const response = await runtime.process.client.request({ type: "fork", entryId }, 120_000);
+		const response = await this.requestRuntimeSessionChange(runtime.process, { type: "fork", entryId }, 120_000);
 		assertCurrentRuntime();
 		await this.refreshRuntimeAfterSessionReplacement(agentId);
 		return response.data;
@@ -3486,7 +3597,7 @@ export class AgentManager {
 		const runtime = this.requireRuntime(agentId);
 		// Clone may change Pi session identity, but its reply still belongs to the original process.
 		const assertCurrentRuntime = this.captureRuntimeGuard(agentId, runtime, { allowPiSessionReplacement: true });
-		const response = await runtime.process.client.request({ type: "clone" }, 120_000);
+		const response = await this.requestRuntimeSessionChange(runtime.process, { type: "clone" }, 120_000);
 		assertCurrentRuntime();
 		await this.refreshRuntimeAfterSessionReplacement(agentId);
 		return response.data;
@@ -3496,7 +3607,7 @@ export class AgentManager {
 		const runtime = this.requireRuntime(agentId);
 		// A legitimate switch changes Pi identity without authorizing a replacement runtime's state.
 		const assertCurrentRuntime = this.captureRuntimeGuard(agentId, runtime, { allowPiSessionReplacement: true });
-		const response = await runtime.process.client.request({ type: "switch_session", sessionPath: this.toSessionProtocolPath(sessionPath) }, 120_000);
+		const response = await this.requestRuntimeSessionChange(runtime.process, { type: "switch_session", sessionPath: this.toSessionProtocolPath(sessionPath) }, 120_000);
 		assertCurrentRuntime();
 		await this.refreshRuntimeAfterSessionReplacement(agentId);
 		return response.data;
@@ -4066,6 +4177,7 @@ export class AgentManager {
 	) {
 		piProcess.on("event", (event) => {
 			try {
+				if (isRecord(event) && event.type === "extension_ui_request" && event.widgetKey === BOSS_STATE_WIDGET && this.agents.get(agentId)?.process !== piProcess) return;
 				this.handlePiEvent(agentId, event);
 			} catch (error) {
 				// 单条 pi 事件处理失败不能拖垮主进程；记录后继续接收后续事件。
@@ -5021,6 +5133,17 @@ export class AgentManager {
 			if (typed.widgetKey === "pi-deck-goal") {
 				if (Array.isArray(typed.widgetLines) && /^(?:active|blocked)\b/.test(String(typed.widgetLines[0] ?? ""))) this.piDeckActiveGoalAgents.add(agentId);
 				else this.piDeckActiveGoalAgents.delete(agentId);
+			}
+			if (typed.widgetKey === BOSS_STATE_WIDGET) {
+				const process = this.agents.get(agentId)?.process;
+				if (!process) return;
+				const line = Array.isArray(typed.widgetLines) ? typed.widgetLines[0] : undefined;
+				const snapshot = typeof line === "string" ? parseBossWidgetState([line]) : undefined;
+				const widget = { agentId, requestId: requestId || BOSS_STATE_WIDGET, method, title: "", widgetKey: BOSS_STATE_WIDGET, widgetLines: snapshot ? [JSON.stringify(snapshot)] : undefined };
+				if (snapshot) this.bossWidgets.set(process, widget);
+				else this.bossWidgets.delete(process);
+				this.emit(ipcChannels.agentsUiRequest, widget);
+				return;
 			}
 			// Plan Mode 等扩展会频繁刷新 widget；只走 IPC 状态，不落入会话消息，避免 JSONL 被进度噪声污染。
 			this.emit(ipcChannels.agentsUiRequest, {
@@ -6458,21 +6581,20 @@ export class AgentManager {
 		// 新一轮进入尾部后，窗口起点必须右移到最近 9 轮；坐标变化时升级为
 		// 全量快照，并把滑出的完整轮次交给 renderer history 保存。
 		const currentWindowStart = this.displayWindowStartByAgent.get(agentId) ?? 0;
-		const lastComputedLength = this.displayWindowComputedLengthByAgent.get(agentId) ?? -1;
-		let nextWindowStart = currentWindowStart;
-		if (all.length !== lastComputedLength) {
-			nextWindowStart = this.computeDisplayWindowStart(all);
-			this.displayWindowComputedLengthByAgent.set(agentId, all.length);
-		}
+		const nextWindowStart = this.resolveDisplayWindowStart(agentId, all);
 		if (nextWindowStart > currentWindowStart) {
 			const slideOut = all.slice(currentWindowStart, nextWindowStart);
 			if (slideOut.length > 0) {
 				const pending = this.pendingSlideOutByAgent.get(agentId) ?? [];
 				this.pendingSlideOutByAgent.set(agentId, [...pending, ...slideOut]);
 			}
-			dirtyFrom = undefined;
+		} else if (nextWindowStart < currentWindowStart) {
+			// 截断前滑出的行属于旧坐标，携带它们会把已回退的历史重新插进时间线。
+			this.pendingSlideOutByAgent.delete(agentId);
 		}
+		if (nextWindowStart !== currentWindowStart) dirtyFrom = undefined;
 		this.displayWindowStartByAgent.set(agentId, nextWindowStart);
+		this.displayWindowComputedLengthByAgent.set(agentId, all.length);
 		const windowStart = nextWindowStart;
 		const payload = buildMessageFlushPayload(agentId, all, dirtyFrom, windowStart, this.sessionFileVersionByAgent.get(agentId), this.computeWindowStartFilePos(agentId, all, windowStart));
 		// trim 窗口右移滑出的旧窗口头部轮次随全量 flush 下发（渲染层并入历史前缀）；

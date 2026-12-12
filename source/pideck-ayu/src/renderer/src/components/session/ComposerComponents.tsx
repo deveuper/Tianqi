@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback, type ReactNode, type Ref } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { imageGenModuleHiddenAtom, matchesPiRuntimeThinkingLevelsTarget, piRuntimeThinkingLevelsBySessionIdAtomFamily, sessionRuntimeBySessionIdAtomFamily } from "../../atoms";
-import { AlertCircle, Check, ChevronDown, ChevronLeft, ChevronRight, CornerDownLeft, Eye, EyeOff, ImageIcon, ListChecks, Loader2, Paperclip, RefreshCw, Star, Target, Users, Wrench, X } from "lucide-react";
+import { AlertCircle, Check, ChevronDown, ChevronLeft, ChevronRight, CornerDownLeft, Eye, EyeOff, ImageIcon, ListChecks, Loader2, Paperclip, RefreshCw, Star, Target, Terminal, Users, Wrench, X } from "lucide-react";
 import { workspaceIcons } from "../app/workspaceIcons";
 import { getI18nLocale, t, type TranslationKey } from "../../i18n";
 import { Button } from "../ui-shadcn/button";
@@ -330,7 +330,7 @@ export function ComposerBottomBar(props: {
 	imageGenLocked?: boolean;
 	onCancelPlan: () => void;
 	onAttachFile: (includeDirectories?: boolean) => void;
-	onInsertTaskCommand: (command: "goal" | "goal-direct" | "moa" | "moa-config") => void;
+	onInsertTaskCommand: (command: "goal" | "goal-direct" | "moa" | "moa-config" | "boss") => void;
 	onOpenExtensions?: () => void;
 	/** 生图模式底栏参数；非 imagegen 时不传。凭据来自独立 imagegen.json。 */
 	imageGenOptions?: {
@@ -441,7 +441,7 @@ export function ComposerBottomBar(props: {
 	const isImageGenMode = props.composerAgentMode === "imagegen";
 	const isGoalMode = props.composerAgentMode === "goal";
 	const isSpecialMode = isPlanMode || isImageGenMode || isGoalMode;
-	const pendingTaskCommand = useRef<"goal" | "goal-direct" | "moa" | "moa-config" | null>(null);
+	const pendingTaskCommand = useRef<Parameters<typeof props.onInsertTaskCommand>[0] | null>(null);
 	const finishPendingTaskCommand = (event: Event) => {
 		const command = pendingTaskCommand.current;
 		if (!command) return;
@@ -617,6 +617,10 @@ export function ComposerBottomBar(props: {
 						>
 							<Wrench size={14} strokeWidth={2} aria-hidden="true" />
 							{t("app.composerAddMoaConfig")}
+						</DropdownMenuItem>
+						<DropdownMenuItem onSelect={() => { pendingTaskCommand.current = "boss"; }}>
+							<Terminal size={14} strokeWidth={2} aria-hidden="true" />
+							{t("boss.title")}
 						</DropdownMenuItem>
 					</DropdownMenuContent>
 				</DropdownMenu>

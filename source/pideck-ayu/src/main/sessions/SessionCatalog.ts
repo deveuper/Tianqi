@@ -757,12 +757,15 @@ export class SessionCatalog {
 		agentPreset?: string;
 		/** Only accepted prompts promote drafts; allocating a Pi filename/DSH id is not history. */
 		promoteToActive?: boolean;
+		/** Recheck an asynchronous runtime binding when the queued mutation actually executes. */
+		shouldAttach?: (entry: SessionCatalogEntry) => boolean;
 		/** 归档恢复等手动找回才清删除墓碑；激活/fork 回写不得把用户删过的 id 解禁。 */
 		restoreDismissed?: boolean;
 	}): Promise<SessionCatalogEntry> {
 		this.assertLoaded();
 		return this.enqueueMutation((entries) => {
 			const entry = this.requireEntry(entries, input.sessionId);
+			if (input.shouldAttach && !input.shouldAttach(cloneEntry(entry))) return { value: cloneEntry(entry), changed: false };
 			const before = { ...entry };
 			// pi 可能上报相对 cwd 的 sessionFile：写入 catalog 前归一化为绝对路径，
 			// 否则与扫描器绝对路径 originKey 不一致，同一文件会出现两条记录。

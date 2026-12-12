@@ -33,9 +33,10 @@ import type {
 	SessionUiResponseInput,
 	AgentUiBatchQuestion,
 } from "../../shared/types";
-import { buildSessionOriginKey } from "../../shared/sessionIdentity";
+import { buildSessionOriginKey, canonicalizeSessionPath } from "../../shared/sessionIdentity";
 import { createSessionModelPreference } from "../../shared/modelDisplayName";
 import { isRewindCheckpointId, isRewindRestoreScope } from "../../shared/types";
+import { isBossCommand, isBossSessionInit } from "../../shared/piExtensionCommands";
 import type { SessionCatalogEntry } from "./SessionCatalog";
 import { sessionFileSizeMb } from "./sessionFileSizeCopy";
 import { MOA_STATE_WIDGET, parseMoaRunSnapshot, isMoaRunActive } from "../../shared/moaRunState";
@@ -54,7 +55,7 @@ export interface SessionCatalogGateway {
 			updatedAt?: number;
 		},
 	): Promise<SessionCatalogEntry>;
-	attachRuntime(input: { sessionId: string; filePath?: string; piSessionId?: string; dshSessionId?: string; promoteToActive?: boolean }): Promise<unknown>;
+	attachRuntime(input: { sessionId: string; filePath?: string; piSessionId?: string; dshSessionId?: string; promoteToActive?: boolean; shouldAttach?: (entry: SessionCatalogEntry) => boolean }): Promise<unknown>;
 }
 
 export interface SessionAgentGateway {
@@ -325,7 +326,7 @@ export class SessionRuntimeCoordinator {
 			settled: false,
 			promise: Promise.resolve(this.rejected(input, "Request was not started")),
 		};
-		this.cancelModelFallback(sessionId);
+		if (input.expectedRuntime === undefined) this.cancelModelFallback(sessionId);
 		cacheEntry.promise = this.sendOnce({ ...input, sessionId, requestId }).finally(() => {
 			cacheEntry.settled = true;
 		});
@@ -1378,7 +1379,15 @@ export class SessionRuntimeCoordinator {
 				sessionId: input.sessionId,
 				requestId: input.requestId,
 			});
-			tab = await this.ensureRuntime(input.sessionId);
+			if (input.expectedRuntime !== undefined) {
+				const target = { ...input.expectedRuntime, sessionId: input.sessionId };
+				this.requireTarget(target);
+				const existing = this.agents.list().find((candidate) => candidate.id === target.agentId && !isTerminalAgent(candidate));
+				if (!existing) return this.rejected(input, "Session runtime is not available");
+				tab = existing;
+			} else {
+				tab = await this.ensureRuntime(input.sessionId);
+			}
 			void this.logger?.info("session-perf", "Runtime activation completed", {
 				sessionId: input.sessionId,
 				requestId: input.requestId,
@@ -1401,7 +1410,10 @@ export class SessionRuntimeCoordinator {
 				return this.unknownDelivery(input, "Session runtime binding changed before prompt dispatch");
 			}
 
-			const requiredExtensionCommand = /^\/moa(?:\s|$)/.test(input.agentMessage?.trim() || input.message.trim()) ? "moa" : input.requiredExtensionCommand;
+			const boss = isBossCommand(input.message) || isBossCommand(input.agentMessage);
+			if (boss && (tab.backend === "dsh" || tab.backend === "imagegen")) return this.rejected(input, "请在 Pi 会话中使用 Boss。");
+			const bossInit = boss && isBossSessionInit(input.agentMessage?.trim() || input.message);
+			const requiredExtensionCommand = boss ? "boss" : /^\/moa(?:\s|$)/.test(input.agentMessage?.trim() || input.message.trim()) ? "moa" : input.requiredExtensionCommand;
 			if (!requiredExtensionCommand) this.modelFallback.begin(lease, this.catalog.get(input.sessionId)?.model);
 			let result: SendPromptResult;
 			const dispatchStartedAt = Date.now();
@@ -1445,7 +1457,19 @@ export class SessionRuntimeCoordinator {
 			// C9：attach patch 收拢 backend 特判（DSH 文件配对分支同时回写 dshSessionId）。
 			const dispatchEntry = this.catalog.get(input.sessionId);
 			const dispatchPatch = dispatchEntry ? this.buildAttachPatch(input.sessionId, currentTab, dispatchEntry) : null;
-			if (dispatchPatch) {
+			if (bossInit && result.accepted) {
+				const persisted = result.persistedPiSession;
+				if (!persisted || !dispatchEntry || !dispatchPatch?.filePath || dispatchPatch.piSessionId !== persisted.id ||
+					canonicalizeSessionPath(dispatchPatch.filePath, dispatchEntry.environment) !== canonicalizeSessionPath(persisted.filePath, dispatchEntry.environment)) {
+					return this.unknownDelivery(input, "Pi 已接收 Boss 启用命令，但无法确认会话文件。");
+				}
+				try {
+					await this.catalog.attachRuntime({ ...dispatchPatch, promoteToActive: true, shouldAttach: () => this.isCurrentDispatchLease(lease) });
+				} catch (error) {
+					void this.logger?.warn("session-perf", "Boss session catalog binding failed", { sessionId: input.sessionId, error: errorMessage(error) });
+					return this.unknownDelivery(input, "Pi 已接收 Boss 启用命令，但未能保存会话目录。");
+				}
+			} else if (dispatchPatch && !bossInit) {
 				// Prompt acceptance is the latency-sensitive boundary. Catalog persistence is
 				// recovery metadata and must not keep the composer in a sending state; failures
 				// are intentionally isolated from the already accepted prompt.
@@ -1454,7 +1478,7 @@ export class SessionRuntimeCoordinator {
 					.attachRuntime({
 						...dispatchPatch,
 						// Background controls (snapshot/goal pause) do not persist a chat turn.
-						promoteToActive: result.accepted && !input.requiredExtensionCommand,
+						promoteToActive: result.accepted && !input.requiredExtensionCommand && !boss,
 					})
 					.catch(() => undefined);
 			}

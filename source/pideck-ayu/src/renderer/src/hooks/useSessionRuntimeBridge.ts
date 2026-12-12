@@ -20,13 +20,6 @@ export function useSessionRuntimeBridge(callbacks: RuntimeBridgeCallbacks = {}):
 
 	useEffect(() => {
 		let disposed = false;
-		void desktopApi.sessions
-			.listRuntimes()
-			.then((runtimes) => {
-				if (!disposed) store.set(replaceSessionRuntimesAtom, runtimes);
-			})
-			.catch(() => undefined);
-
 		const offRuntimeEvents = desktopApi.sessions.onRuntimeEvent((event) => {
 			// agents:state 是全量 AgentTab[] 推送：对已退出（closed）的 agent 释放
 			// agentId 维度 atomFamily 缓存（agentId 每次新 UUID，只增不清是慢泄漏）。
@@ -92,6 +85,13 @@ export function useSessionRuntimeBridge(callbacks: RuntimeBridgeCallbacks = {}):
 				patch,
 			});
 		});
+		// Register first: listing the bound runtimes also replays startup widgets.
+		void desktopApi.sessions
+			.listRuntimes()
+			.then((runtimes) => {
+				if (!disposed) store.set(replaceSessionRuntimesAtom, runtimes);
+			})
+			.catch(() => undefined);
 		return () => {
 			disposed = true;
 			offRuntimeEvents();

@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { ipcChannels } from "../../shared/ipc";
 import type { TerminalCliId, TerminalCliProgram, TerminalShell, TerminalTab, TerminalTarget } from "../../shared/types";
-import { MAX_TERMINAL_REPLAY_BUFFER, terminalOwnerKeyFor } from "../../shared/types/terminal";
+import { terminalOwnerKeyFor } from "../../shared/types/terminal";
+import { TerminalReplayBuffer } from "./TerminalReplayBuffer";
 export { terminalOwnerKeyFor } from "../../shared/types/terminal";
 import { discoverTerminalPrograms, findTerminalExecutable, requireTerminalProgram, terminalProgramShellArgs, withTerminalProgramPath } from "./terminalPrograms";
 import { toWindowsHostPath, toWslLinuxPath } from "../wsl/WslPaths";
@@ -17,7 +18,7 @@ const log = (msg: string) => {
 type TerminalRuntime = {
 	tab: TerminalTab;
 	pty: pty.IPty;
-	buffer: string;
+	buffer: TerminalReplayBuffer;
 	bufferEndOffset: number;
 };
 
@@ -180,7 +181,7 @@ export class TerminalSessionManager {
 			shell: spawned.shell,
 			createdAt: Date.now(),
 		};
-		const runtime: TerminalRuntime = { tab, pty: spawned.pty, buffer: "", bufferEndOffset: 0 };
+		const runtime: TerminalRuntime = { tab, pty: spawned.pty, buffer: new TerminalReplayBuffer(), bufferEndOffset: 0 };
 		runtimes.set(id, runtime);
 
 		spawned.pty.onData((data) => {
@@ -275,19 +276,14 @@ export class TerminalSessionManager {
 	private snapshot(runtime: TerminalRuntime): TerminalTab {
 		return {
 			...runtime.tab,
-			buffer: runtime.buffer,
+			buffer: runtime.buffer.text(),
 			bufferEndOffset: runtime.bufferEndOffset,
 		};
 	}
 
 	private appendBuffer(runtime: TerminalRuntime, data: string) {
 		runtime.bufferEndOffset += data.length;
-		// Renderer 会在切换项目/agent 时卸载 TerminalDock；主进程保留有限回放，
-		// 切回来才能重建 xterm scrollback，同时用字符上限避免长期终端占用过多内存。
-		runtime.buffer = `${runtime.buffer}${data}`;
-		if (runtime.buffer.length > MAX_TERMINAL_REPLAY_BUFFER) {
-			runtime.buffer = runtime.buffer.slice(-MAX_TERMINAL_REPLAY_BUFFER);
-		}
+		runtime.buffer.append(data);
 	}
 
 	private spawnShell(cwd: string, preferredShell?: TerminalShell, program?: TerminalCliProgram & { path: string }): { shell: TerminalShell; pty: pty.IPty } {

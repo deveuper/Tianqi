@@ -2,6 +2,15 @@
   "version": 1,
   "announcements": [
     {
+      "id": "deve-release-1-0-32",
+      "title": "派天启 1.0.32 · Boss 跨软件协作",
+      "body": "从输入框下方的多人菜单打开「Boss · 跨软件协作」，或发送 `/boss on` 和 `/boss status` 检查当前会话的可用工具。交接前请先单独安装并配置接收方 CLI。每个小组保留自己的对话，面板按工具展示最近一次或外部会话累计的用量。\n\n本版还修复了切换文件页签时草稿丢失、编辑重发后消息空白、长消息乱序和修复旧会话时写入失败的问题。\n\n[下载 Windows 安装包和查看升级说明](https://github.com/deveuper/Tianqi/releases/tag/v1.0.32)",
+      "level": "info",
+      "category": "notice",
+      "publishedAt": "2026-12-12T10:00:00+08:00",
+      "effectiveUntil": "2027-03-12T10:00:00+08:00"
+    },
+    {
       "id": "deve-announcement-source",
       "title": "Pi DeveAgent 公告",
       "body": "这里显示 Pi DeveAgent 自己发布的公告与使用说明。\n\n公告从本产品的公开 GitHub Pages 站点获取。可以点击“刷新”手动检查，应用也会定期检查；同一份公告的 GitHub 原文是备用来源。\n\n公告包含发布时间和有效期。更新与下载以自有产品主页和发行页面为准。\n\n[产品主页与下载](https://deveuper.github.io/Pi-DeveAgent/)",

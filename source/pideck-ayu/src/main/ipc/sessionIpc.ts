@@ -1522,7 +1522,19 @@ export function registerSessionIpc(deps: SessionIpcDeps): void {
 		}
 	});
 	ipcMain.handle(ipcChannels.sessionsUiResponse, (_event, input: SessionUiResponseInput) => sessionRuntimeCoordinator.respondToUi(input));
-	ipcMain.handle(ipcChannels.sessionsRuntimeList, () => sessionRuntimeCoordinator.listRuntimes());
+	ipcMain.handle(ipcChannels.sessionsRuntimeList, (event) => {
+		const runtimes = sessionRuntimeCoordinator.listRuntimes();
+		// A newly loaded renderer may have missed the binding-time IPC delivery.
+		// Replay only the requesting window's bound snapshots using their current envelope.
+		for (const { sessionId, agentId, runtimeGeneration } of runtimes) {
+			const widget = agentManager.getBossWidget(agentId);
+			if (widget) {
+				const envelope: SessionRuntimeEvent = { kind: "event", sessionId, agentId, runtimeGeneration, sourceChannel: ipcChannels.agentsUiRequest, payload: widget };
+				event.sender.send(ipcChannels.sessionsRuntimeEvent, envelope);
+			}
+		}
+		return runtimes;
+	});
 	ipcMain.handle(ipcChannels.sessionsRuntimeActivate, async (_event, sessionId: string) => {
 		const startedAt = Date.now();
 		void appLogger.info("session-perf", "Runtime activation IPC started", { sessionId });

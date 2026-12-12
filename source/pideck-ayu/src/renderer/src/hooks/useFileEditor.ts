@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useAtomValue, useSetAtom } from "jotai";
 import type { AgentTab, CommitEntry, GitChangedFile, GitResourceGroupType, Project, ProjectFileAccessScope } from "../../../shared/types";
 import type { WorkspaceContentOpenMode } from "../../../shared/types/settings";
 import type { DrawerPanel, SessionModifiedFile } from "../components/app/AppParts";
 import { openPermanentEditorTab, openPreviewEditorTab, promotePreviewEditorTab as nextPreviewAfterPromote, type EditorTabOpenMode } from "../utils/editorTabs";
 import { resolveFileLinkPath } from "../utils/filePathLinks";
+import { fileEditorDraftsAtom } from "../atoms/file-editor-drafts";
+import { updateInstallPreflightTasksAtom } from "../atoms/update-install-preflight";
+import { fileEditorDraftKey, fileEditorDraftNeedsSave } from "../utils/fileEditorDrafts";
 
 const EDITOR_TAB_LIMIT = 5;
 const EDITOR_TAB_TEXT_BUDGET = 24 * 1024 * 1024;
@@ -122,6 +126,19 @@ export interface UseFileEditorOutput {
 
 export function useFileEditor(input: UseFileEditorInput): UseFileEditorOutput {
 	const { activeProjectId, activeProjectIdRef, activeAgent, activeProject, drawer, modifiedFiles, setDrawer, setDrawerCollapsed, contentOpenMode, showToast, readFileContent, readGitOriginalContent, writeFileContent, openFile, workspaceFileDiff, commitFileDiff, t } = input;
+	const drafts = useAtomValue(fileEditorDraftsAtom);
+	const preflightId = useId();
+	const setPreflightTasks = useSetAtom(updateInstallPreflightTasksAtom);
+	useEffect(() => {
+		setPreflightTasks((current) => new Map(current).set(preflightId, () => drafts.saveAll()));
+		return () => {
+			setPreflightTasks((current) => {
+				const next = new Map(current);
+				next.delete(preflightId);
+				return next;
+			});
+		};
+	}, [drafts, preflightId, setPreflightTasks]);
 
 	const contentOpenModeRef = useRef(contentOpenMode);
 	contentOpenModeRef.current = contentOpenMode;
@@ -263,27 +280,40 @@ export function useFileEditor(input: UseFileEditorInput): UseFileEditorOutput {
 		setPreviewEditorTabId(nextPreview);
 	}, []);
 
+	const removeEditorTab = useCallback((tabId: string) => {
+		const prev = editorTabsRef.current;
+		const idx = prev.findIndex((tab) => tab.id === tabId);
+		if (idx < 0) return;
+		const next = prev.filter((tab) => tab.id !== tabId);
+		editorTabsRef.current = next;
+		setEditorTabs(next);
+		setPreviewEditorTabId((current) => (current === tabId ? null : current));
+		setActiveTabId((current) => (current === tabId ? (next[Math.min(idx, next.length - 1)]?.id ?? null) : current));
+		if (next.length === 0) {
+			editorModeRef.current = contentOpenModeRef.current;
+			setEditorMode(contentOpenModeRef.current);
+		}
+	}, []);
+
 	const closeEditorTab = useCallback(
 		(tabId: string) => {
-			// updater 纯化（同上）：副作用移出
-			const prev = editorTabsRef.current;
-			const idx = prev.findIndex((t) => t.id === tabId);
-			if (idx < 0) return;
-			const next = prev.filter((t) => t.id !== tabId);
-			setEditorTabs(next);
-			setPreviewEditorTabId((current) => (current === tabId ? null : current));
-			if (next.length === 0) {
-				setActiveTabId(null);
-				setPreviewEditorTabId(null);
-				// 关闭最后一个 tab 后复位为设置默认布局，避免残留 maximize
-				editorModeRef.current = contentOpenModeRef.current;
-				setEditorMode(contentOpenModeRef.current);
-			} else if (tabId === activeTabId) {
-				const neighborIdx = Math.min(idx, next.length - 1);
-				setActiveTabId(next[neighborIdx].id);
+			const tab = editorTabsRef.current.find((entry) => entry.id === tabId);
+			if (!tab) return;
+			const key = fileEditorDraftKey(tab.filePath, tab.fileAccessScope);
+			const draft = tab.mode === "view" && tab.allowSave ? drafts.get(key) : undefined;
+			if (!draft?.saving && !fileEditorDraftNeedsSave(draft)) {
+				removeEditorTab(tabId);
+				return;
 			}
+			void drafts.save(key).then((saved) => {
+				if (saved) removeEditorTab(tabId);
+				else {
+					const error = drafts.get(key)?.error;
+					if (error) showToast(error);
+				}
+			});
 		},
-		[activeTabId],
+		[drafts, removeEditorTab, showToast],
 	);
 
 	const selectEditorTab = useCallback((tabId: string) => {

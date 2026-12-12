@@ -573,6 +573,7 @@ function emitSessionRuntimeEvent(agentId: string, sourceChannel: string, payload
 			const runtimePath = project ? toAbsoluteSessionPath(tab.sessionPath, project.path, entry?.environment ?? "native") : tab.sessionPath;
 			const sameFile = entry?.filePath !== undefined && canonicalizeSessionPath(entry.filePath, entry.environment) === canonicalizeSessionPath(runtimePath, entry.environment);
 			if (canAttachRuntimeMetadata(entry, tab) && (!sameFile || entry.piSessionId !== tab.sessionId)) {
+				const reported = { ...tab };
 				// 仅 pi JSONL 走文件配对。DSH 的 sessionPath 是 zstd，canAttach 已拒绝；
 				// host id 由 Coordinator activate/dispatch 回写 dshSessionId。
 				void sessionCatalog
@@ -580,6 +581,10 @@ function emitSessionRuntimeEvent(agentId: string, sourceChannel: string, payload
 						sessionId: runtimeBinding.sessionId,
 						filePath: tab.sessionPath,
 						piSessionId: tab.sessionId,
+						shouldAttach: (fresh) => {
+							const latestBinding = sessionRuntimeCoordinator.getRuntimeBinding(agentId);
+							return latestBinding?.sessionId === runtimeBinding.sessionId && latestBinding.runtimeGeneration === runtimeBinding.runtimeGeneration && canAttachRuntimeMetadata(fresh, reported);
+						},
 					})
 					.catch(() => undefined);
 			}
@@ -768,6 +773,9 @@ function emitReplacementState(binding: SessionRuntimeBinding, includeMessages: b
 	const tab = agentManager.list().find((candidate) => candidate.id === binding.agentId);
 	if (!tab) return;
 	emitSessionRuntimeEvent(binding.agentId, ipcChannels.agentsState, tab);
+	const widget = agentManager.getBossWidget(binding.agentId);
+	const current = sessionRuntimeCoordinator.getRuntimeBinding(binding.agentId);
+	if (widget && current?.sessionId === binding.sessionId && current.runtimeGeneration === binding.runtimeGeneration) emitSessionRuntimeEvent(binding.agentId, ipcChannels.agentsUiRequest, widget);
 	if (includeMessages) {
 		// 与 flush 同一窗口协议：只下发显示窗口段 + windowStart/totalLength/fileVersion，
 		// 渲染层合并逻辑一处生效（窗口前历史由 disk 轮次分页 prepend）

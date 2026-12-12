@@ -1,6 +1,6 @@
 import { useAtomValue, useSetAtom, useStore } from "jotai";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { AgentBackend, ChatMessage, ComposerAgentMode, FileTreeNode, ImageContent, PiCommand, SessionSummary } from "../../../shared/types";
+import type { AgentBackend, ChatMessage, ComposerAgentMode, FileTreeNode, ImageContent, PiCommand, SendSessionPromptInput, SessionSummary } from "../../../shared/types";
 import { useSessionLaunchDefaults } from "./useSessionLaunchDefaults";
 import { DEFAULT_IMAGE_GEN_OUTPUT_FORMAT, DEFAULT_IMAGE_GEN_SIZE, DEFAULT_IMAGE_GEN_WATERMARK, parseImageGenOutputFormat, parseImageGenSize, parseImageGenWatermark } from "../../../shared/imageGenParams";
 import { resolveBusySendDelivery } from "../../../shared/busySendDelivery";
@@ -42,6 +42,8 @@ import {
 	appendContentToDraft,
 	appendSlashCommandToDraft,
 	prefixTaskCommand,
+	prefixBossHandoff,
+	type BossComposerRoute,
 	stripMarkdownFrontmatter,
 	toSkillInvocationToken,
 	getComposerEnterIntent,
@@ -60,7 +62,7 @@ import {
 import { applySuggestion, buildSuggestionItems, clearSuggestionTrigger, detectTrigger, DSH_COMMAND_SUGGESTIONS, fileNodeDragPayloadToRef, flattenFiles, mergeCommands, PI_FILE_NODE_DRAG_MIME, PI_FILE_PATH_DRAG_MIME, readFileNodeDragPayload, type SuggestionItem } from "../components/app/AppUtils";
 import { SESSION_TAB_DRAG_MIME } from "../utils/sessionSplitEdge";
 import { mergeFileTreeChildren, resolveAtDrillDirectory, shouldLoadFullTreeForAtSearch } from "../utils/fileTreeLazy";
-import { formatFilePathRef, isDirectoryFileChip, parseRichInputChips, type ComposerChip } from "../components/session/composer/chips";
+import { formatFilePathRef, insertFileReferences, isDirectoryFileChip, parseRichInputChips, type ComposerChip } from "../components/session/composer/chips";
 import type { ComposerCaretRequest } from "../components/session/composer/types";
 import { focusComposer, getComposerCaretCoords, getComposerCaretOffset, getComposerDropCaretOffset, getComposerCaretBlockEdge, getComposerSelectionRange, isComposerAtVisualEdge } from "../components/session/composer/caretCoords";
 import { desktopApi } from "../desktopApi";
@@ -1385,21 +1387,17 @@ export function useSessionComposerController(options: UseSessionComposerControll
 	/**
 	 * 把已格式化的引用文本（@path、@"a b/" 等）插入输入框当前光标处。
 	 * 文件树拖拽、OS 文件拖入/粘贴、「加入对话引用」按钮共用同一插入规则：
-	 * 只引用路径，不上传内容；与前字符之间按需补空格。
+	 * 只引用路径，不上传内容；在引用与相邻正文之间保留分隔。
 	 */
 	const insertRefTexts = useCallback(
-		(refTexts: string[]) => {
+		(refTexts: string[], text?: string, dropCaret?: number) => {
 			if (refTexts.length === 0) return;
 			const { liveDraft, liveCursor } = getLiveDraftAndCaret();
-			const refText = refTexts.join(" ");
-			const previous = liveDraft[liveCursor - 1];
-			const spacer = liveCursor > 0 && previous !== " " && previous !== "\n" ? " " : "";
-			const next = liveDraft.slice(0, liveCursor) + spacer + refText + liveDraft.slice(liveCursor);
-			const nextCursor = liveCursor + spacer.length + refText.length;
-			liveDomDraftRef.current = { sessionId, value: next };
-			setDraft(next);
-			setCursor(nextCursor);
-			caretRef.current = { pos: nextCursor, forValue: next };
+			const insertion = insertFileReferences(liveDraft, dropCaret ?? liveCursor, refTexts, text);
+			liveDomDraftRef.current = { sessionId, value: insertion.forValue };
+			setDraft(insertion.forValue);
+			setCursor(insertion.pos);
+			caretRef.current = insertion;
 			requestAnimationFrame(() => focusComposer(editorRef.current));
 		},
 		[getLiveDraftAndCaret, sessionId, setDraft],
@@ -1440,9 +1438,9 @@ export function useSessionComposerController(options: UseSessionComposerControll
 	}, [cursor, draft, sessionId]);
 
 	const insertTaskCommand = useCallback(
-		(command: "goal" | "goal-direct" | "moa" | "moa-config") => {
+		(command: "goal" | "goal-direct" | "moa" | "moa-config" | BossComposerRoute) => {
 			const liveDraft = liveDomDraftRef.current.sessionId === sessionId ? liveDomDraftRef.current.value : draft;
-			const next = prefixTaskCommand(liveDraft, command);
+			const next = typeof command === "string" ? prefixTaskCommand(liveDraft, command) : prefixBossHandoff(liveDraft, command);
 			liveDomDraftRef.current = { sessionId, value: next };
 			setDraft(next);
 			setCursor(next.length);
@@ -1672,16 +1670,17 @@ export function useSessionComposerController(options: UseSessionComposerControll
 		(event: React.DragEvent<HTMLElement>) => {
 			if (event.dataTransfer.types.includes(SESSION_TAB_DRAG_MIME)) return;
 			event.preventDefault();
-			const insertionTarget = droppedImages.captureTarget(editorRef.current && event.target instanceof Node && editorRef.current.contains(event.target) ? getComposerDropCaretOffset(editorRef.current, { left: event.clientX, top: event.clientY }) : undefined);
+			const dropCaret = editorRef.current && event.target instanceof Node && editorRef.current.contains(event.target) ? getComposerDropCaretOffset(editorRef.current, { left: event.clientX, top: event.clientY }) : undefined;
+			const insertionTarget = droppedImages.captureTarget(dropCaret);
 			const nodePayload = readFileNodeDragPayload(event.dataTransfer);
 			if (nodePayload) {
-				insertRefTexts([fileNodeDragPayloadToRef(nodePayload)]);
+				insertRefTexts([fileNodeDragPayloadToRef(nodePayload)], undefined, dropCaret);
 				return;
 			}
 			try {
 				const content = collectComposerDrop(event.dataTransfer, (file) => desktopApi.files.getPathForFile?.(file) ?? "");
-				const refs = content.references.map(({ path, isDirectory }) => formatFilePathRef(path, { isDirectory }));
-				if (refs.length) insertRefTexts([...refs, ...(content.text ? [content.text] : [])]);
+				const refs = content.references.map(({ path, isDirectory }) => formatFilePathRef(path, { isDirectory, alwaysQuote: true }));
+				if (refs.length) insertRefTexts(refs, content.text, dropCaret);
 				else if (content.text) insertPlainTextAtCursor(content.text);
 				void droppedImages.enqueue(content.images, insertionTarget);
 			} catch (error) {
@@ -2073,6 +2072,9 @@ export function useSessionComposerController(options: UseSessionComposerControll
 				const trimmed = text.trim();
 				if (!trimmed) return;
 				void promoteAndSend(resolveBusySendDelivery(isBusy, store.get(busySendDeliveryAtom)), trimmed);
+			},
+			sendBossControl: (command: string, expectedRuntime: NonNullable<SendSessionPromptInput["expectedRuntime"]>) => {
+				void send("steer", command, undefined, expectedRuntime);
 			},
 			/**
 			 * 快捷消息直发可用性：与 canSend 同源，但去掉「草稿非空」这一项——

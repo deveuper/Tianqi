@@ -31,7 +31,7 @@ module.exports = {
 		await editExecutableTransactionally(path.join(context.appOutDir, "Pi DeveAgent.exe"), x64, ["--set-version-string", "ProductName", "Pi DeveAgent", "--set-version-string", "FileDescription", "Pi DeveAgent Desktop", "--set-version-string", "OriginalFilename", "Pi DeveAgent.exe", "--set-file-version", version, "--set-product-version", version, "--set-icon", path.join(__dirname, "build/deveagent.ico"), "--set-requested-execution-level", "asInvoker"]);
 	},
 	publish: null,
-	extraMetadata: { ...build.extraMetadata, version: "1.0.31", productName: "Pi DeveAgent", description: "天启 Tianqi — local Pi workbench" },
+	extraMetadata: { ...build.extraMetadata, version: "1.0.32", productName: "Pi DeveAgent", description: "天启 Tianqi — local Pi workbench" },
 	extraResources: [
 		{ from: "resources/desktop-mcp-stdio.mjs", to: "desktop-mcp-stdio.mjs" },
 		...build.extraResources.filter((entry) => entry.to !== "dsh-runtime"),
