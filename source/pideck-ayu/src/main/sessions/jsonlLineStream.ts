@@ -66,6 +66,8 @@ export type JsonlScanOptions = {
 	/** 结束字节偏移（不含，默认文件尾）。 */
 	end?: number;
 	chunkBytes?: number;
+	/** Synchronous observation only. The buffer is reused on the next read. */
+	onChunk?: (chunk: Buffer) => void;
 	maxLineBytes?: number;
 	yieldEveryLines?: number;
 	/** 让出事件循环的实现（默认 setImmediate；测试可注入以断言节流）。 */
@@ -185,6 +187,7 @@ export async function scanJsonlLines(filePath: string, visitor: (line: string, c
 			position += bytesRead;
 			bytesScanned += bytesRead;
 			const view = buffer.subarray(0, bytesRead);
+			options.onChunk?.(view);
 			let scanFrom = 0;
 			for (;;) {
 				const newline = view.indexOf(0x0a, scanFrom);

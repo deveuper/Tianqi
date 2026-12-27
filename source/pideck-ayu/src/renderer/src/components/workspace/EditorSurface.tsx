@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { type ComponentProps, useCallback, useEffect, useMemo, useRef } from "react";
 import { FileDiffViewer } from "../app/FileDiffViewer";
 import type { WorkspaceEditorTab, WorkspaceEditorMode } from "../../hooks/useWorkspacePanels";
 
@@ -15,7 +15,7 @@ export type EditorSurfaceProps = {
 	onCloseTab: (id: string) => void;
 	readContent: (path: string) => Promise<string>;
 	readOriginalContent?: (path: string) => Promise<string>;
-	saveContent?: (path: string, content: string) => Promise<void>;
+	saveContent?: ComponentProps<typeof FileDiffViewer>["saveContent"];
 };
 
 function useStableCallback<T extends (...args: never[]) => unknown>(callback: T) {

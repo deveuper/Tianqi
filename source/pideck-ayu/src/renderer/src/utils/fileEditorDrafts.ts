@@ -17,7 +17,7 @@ export function fileEditorDraftNeedsSave(draft?: DraftSnapshot): boolean {
 
 type Draft = {
 	snapshot: DraftSnapshot;
-	write: (content: string) => Promise<void>;
+	write: (content: string, saved: string) => Promise<void>;
 	timer?: ReturnType<typeof setTimeout>;
 	pending?: Promise<boolean>;
 	paused?: boolean;
@@ -61,10 +61,10 @@ export class FileEditorDrafts {
 			this.clearTimer(draft);
 			if (!draft.pending) {
 				if (!fileEditorDraftNeedsSave(draft.snapshot)) return true;
-				const { content } = draft.snapshot;
+				const { content, savedContent } = draft.snapshot;
 				draft.pending = Promise.resolve().then(async () => {
 					try {
-						await draft.write(content);
+						await draft.write(content, savedContent);
 						this.update(key, draft, { savedContent: content, error: null });
 						return true;
 					} catch (error) {

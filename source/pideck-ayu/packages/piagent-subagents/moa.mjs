@@ -37,7 +37,7 @@ const checkedRuns = {
   }
 };
 publishCheckpoint();
-${script.replace(/\bruns\./g, "checkedRuns.")}`;
+${script}`;
 }
 
 /** Checkpoints come only from the owned upstream workflow status, never from model prose. */
@@ -46,6 +46,44 @@ export function readMoaCheckpoint(value) {
 	for (const [key, result] of Object.entries(value.completed)) if (!/^(?:proposal-\d+|cross-review|final|r\d+-(?:proposal-\d+|review|decision|execution|audit|acceptance)|final-audit)$/.test(key) || !result || result.ok !== true || typeof result.output !== "string") throw new Error("MoA暂停角色结果无效。");
 	if (value.pendingExecution && (typeof value.pendingExecution.key !== "string" || !/^r\d+-execution$/.test(value.pendingExecution.key) || !value.pendingExecution.spec || typeof value.pendingExecution.spec.agent !== "string" || typeof value.pendingExecution.spec.task !== "string")) throw new Error("MoA暂停实施状态无效。");
 	return value;
+}
+
+function assertPendingExecution(saved, implement, executor, rounds) {
+	const pending = saved.pendingExecution;
+	if (!pending) return;
+	// A writer may overlap the following discussion, including the final audit
+	// after the last numbered round. A checkpoint cannot grant a writer role.
+	const allowed = [saved.round, saved.round - 1].some((round) =>
+		round > 0 && (rounds === -1 || round <= rounds) && pending.key === `r${round}-execution`);
+	if (implement !== true || !executor?.agent || pending.spec.agent !== executor.agent || pending.spec.phase !== "execution"
+		|| !allowed) throw new Error("MoA暂停实施状态与当前授权角色或轮次不符，未恢复执行。");
+}
+
+/** runs.all emits its checkpoint only after the entire proposal batch settles.
+ * Fill gaps exclusively from recoverMoaChildResults' owned native sessions. */
+export function restorePausedMoa(value, recovered, snapshot) {
+	const saved = readMoaCheckpoint(value);
+	assertPendingExecution(saved, snapshot.implement, snapshot.roles.find((role) => role.kind === "executor"), snapshot.rounds);
+	const completed = { ...saved.completed };
+	const proposals = snapshot.roles.filter((role) => role.kind === "proposal");
+	const simple = snapshot.rounds === 1 && !snapshot.implement;
+	const previews = [];
+	for (const child of recovered) {
+		if (child.parentWorkflowRunId !== snapshot.runId || !child.runId || !child.sessionFile || child.recoveryError
+			|| child.status !== "completed" || child.stopReason !== "stop" || child.error || child.success === false || child.ok === false
+			|| child.contextOverflow || child.timedOut || child.outputState === "absent"
+			|| typeof child.output !== "string" || !child.output.trim() || validateMoaRoleResult(child) !== child) continue;
+		const role = snapshot.roles.find((item) => item.agent === child.agent);
+		if (!role) continue;
+		const key = child.workflowKey;
+		if (role.kind === "proposal") {
+			const index = proposals.indexOf(role);
+			if (key !== (simple ? `proposal-${index + 1}` : `r${saved.round}-proposal-${index}`)) continue;
+			completed[key] ??= { ok: true, output: child.output };
+		}
+		if (Object.hasOwn(completed, key)) previews.push(`${role.name} [completed]：${completed[key].output.replace(/\s+/g, " ").slice(0, 1200)}`);
+	}
+	return { checkpoint: { ...saved, completed }, previews };
 }
 
 /** A finished runner is not evidence that every model stage succeeded. */
@@ -216,6 +254,7 @@ export function parseMoaArgs(rawArgs) {
 export function createMoaDiscussionWorkflow({ task, agents, implement = false, strictJson = false, rounds = 1, forceRounds = true, timeoutMinutes, tokenBudget, contextWindow = 32768, checkpoint }) {
 	if (!Number.isSafeInteger(rounds) || (rounds !== -1 && rounds < 1)) throw new Error("讨论轮数必须为正整数或 -1（不限轮次）；每轮都会产生模型用量。");
 	const untilDecision = rounds === -1 || forceRounds === false;
+	if (checkpoint?.pendingExecution) assertPendingExecution(readMoaCheckpoint(checkpoint), implement, agents?.executor, untilDecision ? -1 : rounds);
 	const baseline = createMoaWorkflow({ task, agents, implement: false, strictJson, contextWindow, checkpoint });
 	if (timeoutMinutes !== undefined && (!Number.isSafeInteger(timeoutMinutes) || timeoutMinutes < 0 || timeoutMinutes > 1440)) throw new Error("时间预算无效。");
 	if (tokenBudget !== undefined && (!Number.isSafeInteger(tokenBudget) || tokenBudget < 0 || tokenBudget > 100_000_000)) throw new Error("token 预算无效。");
@@ -246,21 +285,21 @@ let previousReview = checkpoint.previousReview;
 let pendingExecution = checkpoint.pendingExecution ? checkedRuns.run(checkpoint.pendingExecution.key, checkpoint.pendingExecution.spec) : undefined;
 let execution = checkpoint.execution;
 let decision;
-let completedRounds = 0;
+let completedRounds = checkpoint.round - 1;
 let accepted = false;
 for (let round = checkpoint.round; untilDecision || round <= ${rounds}; round++) {
-  const proposals = await runs.all(roles.map((role, index) => ({ key: "r" + round + "-proposal-" + index, agent: role.agent, label: "第" + round + "轮 · " + role.label, phase: "discussion", task: "第" + round + "轮群聊讨论：只读检查项目，根据先前决定和互审修正方案，指出证据、分歧及下一步。\\n任务：" + goal + "\\n上一轮决定：" + previousDecision + "\\n上一轮审查：" + previousReview })));
+  const proposals = await checkedRuns.all(roles.map((role, index) => ({ key: "r" + round + "-proposal-" + index, agent: role.agent, label: "第" + round + "轮 · " + role.label, phase: "discussion", task: "第" + round + "轮群聊讨论：只读检查项目，根据先前决定和互审修正方案，指出证据、分歧及下一步。\\n任务：" + goal + "\\n上一轮决定：" + previousDecision + "\\n上一轮审查：" + previousReview })));
   const discussion = { round, phase: "discussion", messages: proposals.map((item, index) => ({ role: roles[index].label, model: roles[index].model, ok: item.ok, text: compact(item.output), error: item.error })) };
   retain(discussion);
   if (pendingExecution) { execution = await pendingExecution; pendingExecution = undefined; retain({ round: round - 1, phase: "execution", role: executor.label, model: executor.model, ok: execution.ok, text: compact(execution.output) }); if (!execution.ok) return { stage: "execution", state: "partial", transcript }; }
   const missingProposals = discussion.messages.filter((item) => !item.ok);
   if (proposals.every((item) => !item.ok)) return { stage: "discussion", state: "partial", transcript, missingProposals };
   const reviewRole = execution ? reviewer : synthesis;
-  const review = await runs.run("r" + round + "-review", { agent: reviewRole.agent, label: "第" + round + "轮 · " + reviewRole.label, phase: "review", task: "只读交叉审查各角色讨论和先前实施结果。列出共识、分歧、缺陷与可验证证据；不要改文件。\\n任务：" + goal + "\\n讨论：" + JSON.stringify(discussion) + "\\n实施结果：" + compact(execution?.output) });
+  const review = await checkedRuns.run("r" + round + "-review", { agent: reviewRole.agent, label: "第" + round + "轮 · " + reviewRole.label, phase: "review", task: "只读交叉审查各角色讨论和先前实施结果。列出共识、分歧、缺陷与可验证证据；不要改文件。\\n任务：" + goal + "\\n讨论：" + JSON.stringify(discussion) + "\\n实施结果：" + compact(execution?.output) });
   previousReview = compact(review.output);
   retain({ round, phase: "review", role: reviewer.label, model: reviewer.model, ok: review.ok, text: previousReview });
   if (!review.ok) return { stage: "review", state: "partial", transcript };
-  decision = await runs.run("r" + round + "-decision", { agent: decisionMaker.agent, label: "第" + round + "轮 · " + decisionMaker.label, phase: "decision", task: "只读决策：综合讨论和审查，选择本轮可实施范围、验收条件及下一轮讨论问题，禁止写文件。若有角色失败，明确披露缺失角色及原因，仅提出基于已获证据的部分结论，ready必须false；不要重复运行或要求实施。若已有充分证据满足交付条件，ready为true；否则false。只返回JSON：{\\"ready\\":false,\\"reason\\":\\"依据\\",\\"decision\\":\\"本轮决定与下一步\\"}，不要代码围栏。\\n任务：" + goal + "\\n完整讨论：" + JSON.stringify(discussion) + "\\n审查：" + previousReview + "\\n前轮决定：" + previousDecision });
+  decision = await checkedRuns.run("r" + round + "-decision", { agent: decisionMaker.agent, label: "第" + round + "轮 · " + decisionMaker.label, phase: "decision", task: "只读决策：综合讨论和审查，选择本轮可实施范围、验收条件及下一轮讨论问题，禁止写文件。若有角色失败，明确披露缺失角色及原因，仅提出基于已获证据的部分结论，ready必须false；不要重复运行或要求实施。若已有充分证据满足交付条件，ready为true；否则false。只返回JSON：{\\"ready\\":false,\\"reason\\":\\"依据\\",\\"decision\\":\\"本轮决定与下一步\\"}，不要代码围栏。\\n任务：" + goal + "\\n完整讨论：" + JSON.stringify(discussion) + "\\n审查：" + previousReview + "\\n前轮决定：" + previousDecision });
   previousDecision = compact(decision.output);
   retain({ round, phase: "decision", role: decisionMaker.label, model: decisionMaker.model, ok: decision.ok, text: previousDecision });
   if (!decision.ok) return { stage: "decision", state: "partial", transcript };
@@ -271,16 +310,16 @@ for (let round = checkpoint.round; untilDecision || round <= ${rounds}; round++)
   if (executor) {
     checkpoint.pendingExecution = { key: "r" + round + "-execution", spec: { agent: executor.agent, label: "第" + round + "轮 · " + executor.label, phase: "execution", task: "你是已明确授权的独立实施角色。仅实施本轮决定范围内的必要修改并运行本地验证；下一轮讨论可同时运行。不要提交、发布、删除或调用网络。\\n用户任务：" + goal + "\\n本轮决定：" + previousDecision + "\\n审查：" + previousReview } };
     publishCheckpoint();
-    pendingExecution = runs.run(checkpoint.pendingExecution.key, checkpoint.pendingExecution.spec);
+    pendingExecution = checkedRuns.run(checkpoint.pendingExecution.key, checkpoint.pendingExecution.spec);
   }
   if (accepted && !executor) break;
   if (accepted && executor) {
     execution = await pendingExecution; pendingExecution = undefined;
     retain({ round, phase: "execution", role: executor.label, model: executor.model, ok: execution.ok, text: compact(execution.output) });
     if (!execution.ok) return { stage: "execution", state: "partial", transcript };
-    const audit = await runs.run("r" + round + "-audit", { agent: reviewer.agent, label: "第" + round + "轮 · " + reviewer.label, phase: "audit", task: "只读审查最终实施结果，指出是否满足交付条件与实际证据。\\n任务：" + goal + "\\n决定：" + previousDecision + "\\n实施：" + compact(execution.output) });
+    const audit = await checkedRuns.run("r" + round + "-audit", { agent: reviewer.agent, label: "第" + round + "轮 · " + reviewer.label, phase: "audit", task: "只读审查最终实施结果，指出是否满足交付条件与实际证据。\\n任务：" + goal + "\\n决定：" + previousDecision + "\\n实施：" + compact(execution.output) });
     if (!audit.ok) return { stage: "audit", state: "partial", transcript };
-    const finalVerdict = await runs.run("r" + round + "-acceptance", { agent: decisionMaker.agent, label: "第" + round + "轮 · " + decisionMaker.label, phase: "decision", task: "只读最终交付决策：根据实际实施与复审证据判断是否达到用户目标。只返回JSON：{\\"ready\\":false,\\"reason\\":\\"依据\\",\\"decision\\":\\"结论或剩余工作\\"}。\\n任务：" + goal + "\\n复审：" + compact(audit.output) + "\\n实施：" + compact(execution.output) });
+    const finalVerdict = await checkedRuns.run("r" + round + "-acceptance", { agent: decisionMaker.agent, label: "第" + round + "轮 · " + decisionMaker.label, phase: "decision", task: "只读最终交付决策：根据实际实施与复审证据判断是否达到用户目标。只返回JSON：{\\"ready\\":false,\\"reason\\":\\"依据\\",\\"decision\\":\\"结论或剩余工作\\"}。\\n任务：" + goal + "\\n复审：" + compact(audit.output) + "\\n实施：" + compact(execution.output) });
     if (!finalVerdict.ok) return { stage: "acceptance", state: "partial", transcript };
     previousReview = compact(audit.output); previousDecision = compact(finalVerdict.output); accepted = decisionState(finalVerdict.output).ready;
     retain({ round, phase: "audit", role: reviewer.label, model: reviewer.model, ok: true, text: previousReview });
@@ -300,7 +339,7 @@ if (pendingExecution) {
   execution = await pendingExecution;
   retain({ round: completedRounds, phase: "execution", role: executor.label, model: executor.model, ok: execution.ok, text: compact(execution.output) });
   if (!execution.ok) return { stage: "execution", state: "partial", transcript };
-  const audit = await runs.run("final-audit", { agent: reviewer.agent, label: "第${rounds}轮 · 实施复审", phase: "audit", task: "只读审查最终实施结果，检查项目文件与可用测试证据，明确未验证内容和遗留问题。禁止写文件和命令执行。只返回JSON：{\\"ready\\":false,\\"reason\\":\\"实际验收依据\\",\\"decision\\":\\"最终结论或剩余工作\\"}，不要代码围栏；只有实际实施和验证满足任务条件时ready为true。\\n任务：" + goal + "\\n决定：" + previousDecision + "\\n实施结果：" + compact(execution.output) });
+  const audit = await checkedRuns.run("final-audit", { agent: reviewer.agent, label: "第${rounds}轮 · 实施复审", phase: "audit", task: "只读审查最终实施结果，检查项目文件与可用测试证据，明确未验证内容和遗留问题。禁止写文件和命令执行。只返回JSON：{\\"ready\\":false,\\"reason\\":\\"实际验收依据\\",\\"decision\\":\\"最终结论或剩余工作\\"}，不要代码围栏；只有实际实施和验证满足任务条件时ready为true。\\n任务：" + goal + "\\n决定：" + previousDecision + "\\n实施结果：" + compact(execution.output) });
   retain({ round: completedRounds, phase: "audit", role: reviewer.label, model: reviewer.model, ok: audit.ok, text: compact(audit.output) });
   if (!audit.ok) return { stage: "audit", state: "partial", transcript };
   previousDecision = compact(audit.output);
@@ -385,17 +424,17 @@ const compact = (value) => String(value ?? "");
 const proposalRoles = ${literal(proposalRoles)};
 const proposalNames = ${literal(proposalNames)};
 const proposalModels = ${literal(proposalModels)};
-const proposals = await runs.all(proposalRoles.map((role) => ({ ...role, task: "独立分析用户任务，提出可验证的方案，说明依据、步骤、风险和验证方法；只读检查项目，不修改文件或执行命令。任务：\\n" + goal })));
+const proposals = await checkedRuns.all(proposalRoles.map((role) => ({ ...role, task: "独立分析用户任务，提出可验证的方案，说明依据、步骤、风险和验证方法；只读检查项目，不修改文件或执行命令。任务：\\n" + goal })));
 if (proposals.length !== proposalRoles.length || proposals.every((item) => !item.ok)) {
   return { stage: "proposal", state: "partial", proposals: proposals.map((item, index) => ({ role: proposalNames[index], model: proposalModels[index], ok: item.ok, output: compact(item.output), error: item.error })) };
 }
-const review = await runs.run("cross-review", {
+const review = await checkedRuns.run("cross-review", {
   label: ${literal(agents.reviewer.label)},
   agent: ${literal((agents.synthesis ?? agents.reviewer).agent)},
   task: "只读比较所有独立角色的方案，逐一指出遗漏、错误假设、风险和可验证证据；然后汇总共识、分歧及待确认项。不要修改文件或执行命令。\\n用户任务：\\n" + goal + ${proposalText}
 });
 if (!review.ok) return { stage: "review", state: "partial", proposals: proposals.map((item) => compact(item.output)), review: { ok: false, error: review.error, output: compact(review.output) } };
-const final = await runs.run("final", {
+const final = await checkedRuns.run("final", {
   label: ${literal(implement ? `${agents.final.label} / 执行` : agents.final.label)},
   agent: ${literal(agents.final.agent)},
   task: ${literal((implement

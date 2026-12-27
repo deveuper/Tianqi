@@ -23,7 +23,7 @@ import { ConfigSelect } from "./ConfigShared";
 import { ProviderPresetPicker } from "./ProviderPresetPicker";
 import { ProviderPresetIcon } from "./ProviderPresetIcon";
 import { ProviderModelDetails } from "./ProviderModelDetails";
-import { PROVIDER_ICON_CHOICES, PROVIDER_PRESETS, type ProviderIconId, type ProviderPreset } from "../../../shared/providerPresets";
+import { MAGPIE_CLIENT, MAGPIE_URL, presetGatewayKey, PROVIDER_ICON_CHOICES, PROVIDER_PRESETS, type ProviderIconId, type ProviderPreset } from "../../../shared/providerPresets";
 
 /**
  * 新增/编辑供应商页（Pi 模型页的「下一页」）：
@@ -231,6 +231,7 @@ export function AddProviderDialog(props: {
 	const selectProviderPreset = (preset: ProviderPreset, baseUrlOverride?: string) => {
 		const selectedBaseUrl = baseUrlOverride ?? preset.baseUrl;
 		invalidateConnectionRequests();
+		setApiKey((current) => presetGatewayKey(current, baseUrl, selectedBaseUrl));
 		setName(preset.id);
 		setBaseUrl(selectedBaseUrl);
 		setApi(preset.api);
@@ -240,7 +241,7 @@ export function AddProviderDialog(props: {
 			const presetCompat = { ...preset.compat, ...initialSnapshot?.compat };
 			setCompat({ ...presetCompat, supportsDeveloperRole: presetCompat.supportsDeveloperRole ?? false, supportsReasoningEffort: presetCompat.supportsReasoningEffort });
 		}
-		// Keep the API key, User-Agent, and configured model drafts: changing a preset is not a reset.
+		// Model drafts remain editable. Never forward another preset’s secret to Magpie.
 		const revision = connectionRevision.current;
 		setFetching(true);
 		void desktopApi.config
@@ -645,13 +646,20 @@ export function AddProviderDialog(props: {
 						</div>
 					</div>
 					{/* 连接字段 + 测试连接 + 兼容性：与模型页展开卡片同一套组件（ProviderConnectionForm） */}
+					{baseUrl === MAGPIE_URL && <p className="text-xs leading-relaxed text-muted-foreground">{t("config.magpieLocal")}</p>}
 					<ProviderConnectionForm
 						baseUrl={baseUrl}
 						api={api}
 						apiKey={apiKey}
 						apiKeyUrl={apiKeyUrl}
 						userAgent={userAgent}
-						onChangeBaseUrl={(value) => changeConnectionField(setBaseUrl, value)}
+						onChangeBaseUrl={(value) => {
+							if (props.mode === "add" && value !== baseUrl) {
+								if (value === MAGPIE_URL) setApiKey(MAGPIE_CLIENT);
+								else if (apiKey === MAGPIE_CLIENT || baseUrl === MAGPIE_URL) setApiKey("");
+							}
+							changeConnectionField(setBaseUrl, value);
+						}}
 						onChangeApi={(value) => changeConnectionField(setApi, value)}
 						onChangeApiKey={(value) => changeConnectionField(setApiKey, value)}
 						onChangeApiKeyUrl={setApiKeyUrl}

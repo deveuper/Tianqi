@@ -1,5 +1,5 @@
 import { setHeaderValue } from "./providerHeaders";
-import { looksDeepSeekBacked } from "../utils/modelSpecAutoFill";
+import { deriveProviderCompat, isOfficialMiMoChatEndpoint, looksDeepSeekBacked } from "../utils/modelSpecAutoFill";
 import type { ModelItem, ProviderCompat, ProviderConfig } from "./configTypes";
 import { piCompatibleApiKey } from "../../../shared/localModelProviders";
 
@@ -87,6 +87,8 @@ export function buildProviderConfigFromDraft(draft: AddProviderDraft): ProviderC
 	const compat: ProviderCompat = Object.fromEntries(Object.entries(draft.compat).filter(([, value]) => value !== undefined));
 	const hasExtraCompat = Object.keys(compat).some((key) => key !== "supportsDeveloperRole" && key !== "supportsReasoningEffort");
 	if (compat.supportsDeveloperRole || compat.supportsReasoningEffort !== undefined || hasExtraCompat) provider.compat = compat;
+	// Connection probes use this draft directly, without passing through prepareModelsForSave.
+	if (isOfficialMiMoChatEndpoint(provider)) provider.compat = deriveProviderCompat(provider, draft.name);
 	return provider;
 }
 

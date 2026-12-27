@@ -1,4 +1,5 @@
 import { open } from "node:fs/promises";
+import type { JsonlScanOptions, JsonlScanSummary } from "../sessions/jsonlLineStream";
 
 /**
  * 会话缓存命中率统计：
@@ -139,7 +140,15 @@ export function computeCacheHitStats(raw: string): CacheHitStats {
 
 export type CacheHitStatsReader = (sessionPath: string) => Promise<CacheHitStats>;
 
-type FileMeta = { size: number; mtimeMs: number };
+type FileMeta = { size: number; mtimeMs: number; ino?: number; dev?: number };
+
+function sameFile(a: FileMeta, b: FileMeta): boolean {
+	return a.ino === b.ino && a.dev === b.dev;
+}
+
+function sameVersion(a: FileMeta, b: FileMeta): boolean {
+	return sameFile(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
+}
 
 type CacheHitStatsReaderInput = {
 	/**
@@ -150,9 +159,9 @@ type CacheHitStatsReaderInput = {
 	 * 「上次消费到哪个字节」；接收方可用不到-完整上下文的实现（仅限测试），
 	 * 此时不做增量（每次整扫）。
 	 */
-	scanLines: (filePath: string, visitor: (line: string, context?: JsonlLineContextLike) => void, options: { start: number }) => Promise<void>;
+	scanLines: (filePath: string, visitor: (line: string, context?: JsonlLineContextLike) => void, options: JsonlScanOptions) => Promise<void | JsonlScanSummary>;
 	stat: (path: string) => Promise<FileMeta>;
-	/** 缓存条目上限，超出时整体清空（会话数远小于该值，防御性上限） */
+	/** 缓存条目上限，超出时淘汰最久未使用的会话。 */
 	maxEntries?: number;
 };
 
@@ -180,8 +189,7 @@ type CacheEntry = {
 };
 
 /**
- * 锚点窗口大小。取 256B：足够拦住任何前缀改写（改名/修复会重写整文件），
- * 又小到每次续扫只多读一次 256B（相比尾部扫描可忽略）。
+ * 锚点仅检查续扫边界附近的改写，原子替换另由文件标识检测。
  */
 const ANCHOR_BYTES = 256;
 
@@ -198,7 +206,7 @@ async function readAnchor(sessionPath: string, end: number): Promise<string> {
 		const buffer = Buffer.allocUnsafe(length);
 		const { bytesRead } = await handle.read(buffer, 0, length, start);
 		if (bytesRead !== length) return "";
-		return buffer.toString("utf8");
+		return buffer.toString("base64");
 	} finally {
 		await handle.close();
 	}
@@ -231,61 +239,100 @@ export function createCacheHitStatsReader(input: CacheHitStatsReaderInput): Cach
 	const { scanLines, stat, maxEntries = 100 } = input;
 	const cache = new Map<string, CacheEntry>();
 
-	/** 扫描 [start, end) 区间，把结果并进给定累加器；返回实际消费到的字节偏移。 */
-	const scanRange = async (sessionPath: string, accumulator: CacheHitAccumulator, start: number): Promise<number> => {
-		let consumed = start;
-		await scanLines(
+	const pending = new Map<string, { meta: FileMeta; result: Promise<CacheHitStats> }>();
+
+	async function scan(sessionPath: string, meta: FileMeta, previous?: CacheEntry): Promise<CacheHitStats> {
+		let start = 0;
+		// 不修改已提交的累加器。失败、截断或重试时，旧游标必须仍对应原统计值。
+		let accumulator = createCacheHitAccumulator();
+		if (previous?.anchor && sameFile(previous.meta, meta) && meta.size > previous.meta.size) {
+			const current = await readAnchor(sessionPath, previous.consumedBytes).catch(() => "");
+			if (current === previous.anchor) {
+				start = previous.consumedBytes;
+				accumulator = { ...previous.accumulator };
+			}
+		}
+
+		// Capture the actual scanned bytes, including CRLF and oversized lines. Reopening
+		// the path after a concurrent rewrite could pair old totals with a new anchor.
+		let tail = Buffer.from(start ? previous?.anchor ?? "" : "", "base64");
+		let anchor = start ? previous?.anchor ?? "" : "";
+		const appendTail = (piece: Buffer) => {
+			if (piece.length >= ANCHOR_BYTES) tail = Buffer.from(piece.subarray(-ANCHOR_BYTES));
+			else if (piece.length) tail = Buffer.concat([tail.subarray(Math.max(0, tail.length + piece.length - ANCHOR_BYTES)), piece]);
+		};
+		const onChunk = (chunk: Buffer) => {
+			const boundary = chunk.lastIndexOf(10) + 1;
+			if (boundary) {
+				appendTail(chunk.subarray(0, boundary));
+				anchor = tail.toString("base64");
+			}
+			appendTail(chunk.subarray(boundary));
+		};
+		let consumedBytes = start;
+		let trailing: CacheHitAccumulator | undefined;
+		const advance = (context: JsonlLineContextLike) => {
+			if (context.complete) consumedBytes = context.offset + context.byteLength + 1;
+		};
+		const summary = await scanLines(
 			sessionPath,
 			(line, context) => {
+				if (context && !context.complete) {
+					// 无换行的合法 JSON 也可展示，但下次须从该行开头重新读取。
+					trailing = { ...accumulator };
+					consumeCacheHitLine(trailing, line);
+					return;
+				}
 				consumeCacheHitLine(accumulator, line);
-				// 残行（末尾未以 \n 结束）不计入已消费：pi 可能正在追加，下次要重扫它。
-				// 缺上下文（测试替身）时不做增量，返回 start，调用方下次整扫。
-				if (!context) return;
-				if (context.complete) consumed = context.offset + context.byteLength + 1;
+				if (context) advance(context);
 			},
-			{ start },
+			{
+				start,
+				end: meta.size,
+				chunkBytes: Math.min(1024 * 1024, meta.size - start),
+				onChunk,
+				onOversizedLine: advance,
+			},
 		);
-		return consumed;
-	};
+		const stats = finishCacheHitStats(trailing ?? accumulator);
+		if (maxEntries <= 0 || (summary && summary.bytesScanned !== meta.size - start)) return stats;
+
+		cache.delete(sessionPath);
+		cache.set(sessionPath, { meta, stats, consumedBytes, accumulator, anchor });
+		if (cache.size > maxEntries) {
+			const oldest = cache.keys().next().value;
+			if (oldest !== undefined) cache.delete(oldest);
+		}
+		return stats;
+	}
 
 	return async function readCacheHitStats(sessionPath: string): Promise<CacheHitStats> {
 		try {
 			const meta = await stat(sessionPath);
-			const cached = cache.get(sessionPath);
+			const active = pending.get(sessionPath);
+			if (active) {
+				if (sameVersion(active.meta, meta)) return await active.result;
+				// 首扫期间又有追加，等当前游标提交后再追尾，避免多个全扫互相覆盖。
+				await active.result;
+				return readCacheHitStats(sessionPath);
+			}
 
-			// 防线 1：文件未变化 → 直接复用（高频轮询的主路径）
-			if (cached && cached.meta.size === meta.size && cached.meta.mtimeMs === meta.mtimeMs) {
+			const cached = cache.get(sessionPath);
+			if (cached && sameVersion(cached.meta, meta)) {
+				cache.delete(sessionPath);
+				cache.set(sessionPath, cached);
 				return cached.stats;
 			}
 
-			// 防线 2：只追加 → 从上一次的行边界继续扫描。
-			// 用锚点证实前缀未被改写：会话被 rename / 头部修复时是**整文件重写**
-			// （rewriteJsonlLines 流式重写后原子改名），文件同样会变大，
-			// 若只看 size 增长就会把「改过前缀的新文件」当成纯追加，统计出错。
-			const previous = cached;
-			let resume: { start: number; accumulator: CacheHitAccumulator } | null = null;
-			if (previous && meta.size > previous.consumedBytes && previous.consumedBytes > 0) {
-				const anchorMatched = await readAnchor(sessionPath, previous.consumedBytes)
-					// 锚点读失败（文件正在被替换）：不续扫，至少不会算错
-					.then((current) => current !== "" && current === previous.anchor)
-					.catch(() => false);
-				if (anchorMatched) {
-					resume = { start: previous.consumedBytes, accumulator: previous.accumulator };
-				}
+			const result = scan(sessionPath, meta, cached);
+			pending.set(sessionPath, { meta, result });
+			try {
+				return await result;
+			} finally {
+				pending.delete(sessionPath);
 			}
-
-			const accumulator = resume?.accumulator ?? createCacheHitAccumulator();
-			const consumedBytes = await scanRange(sessionPath, accumulator, resume?.start ?? 0);
-
-			const stats = finishCacheHitStats(accumulator);
-			if (cache.size >= maxEntries) cache.clear();
-			// 锚点在扫描后重读（文件在此期间可能又变长，但 consumedBytes 之后的内容
-			// 属于下次增量，不影响本次锚点对应的前缀；读失败则不续扫）
-			const anchor = await readAnchor(sessionPath, consumedBytes).catch(() => "");
-			cache.set(sessionPath, { meta, stats, consumedBytes, accumulator, anchor });
-			return stats;
 		} catch {
-			// 文件不存在/无法读取：不缓存，返回空统计（下次重试；能读出 meta 的路径一定会落缓存）
+			// 读取失败不提交游标，下次轮询重试。
 			return { latest: undefined, average: undefined, sampleCount: 0 };
 		}
 	};

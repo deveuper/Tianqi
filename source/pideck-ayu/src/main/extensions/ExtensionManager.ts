@@ -23,9 +23,11 @@ import { computerPluginFileError } from "./computerPluginFiles";
 import { patchInstalledComputerUse } from "./computerUseRuntimePatch";
 import { currentGitExecutable } from "../git/gitExecutable";
 import { gitPackageTrackingRef, githubPackageSource, npmTrackingSpec } from "./packageUpdateSource";
+import { OFFICIAL_NPM_REGISTRY, pluginRegistryEnv, pluginRegistryUrl, type PluginRegistryUrl } from "./pluginRegistry";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
+const VERSION_CACHE_MS = 5 * 60_000;
 
 export { BUILT_IN_EXTENSIONS } from "./builtInExtensions";
 
@@ -48,8 +50,8 @@ export class ExtensionManager {
 	private wslEnvironment: WslEnvironment | null = null;
 	/** 扩展列表缓存：避免每次打开配置页都重新跑 pi list + npm view。 */
 	private listCache: PiExtensionListResult | null = null;
-	/** 缓存是否包含 npm 版本信息（仅 forceRefresh 路径会写入 true）。 */
-	private listCacheHasVersionInfo = false;
+	private listRegistry?: PluginRegistryUrl;
+	private listVersionsExpireAt = 0;
 	/** 进行中的列表请求，用于启动预热与并发去重。 */
 	private listInflight: Promise<PiExtensionListResult> | null = null;
 	/** 进行中请求是否为强制刷新（含版本信息）。 */
@@ -102,7 +104,7 @@ export class ExtensionManager {
 	 */
 	invalidateListCache() {
 		this.listCache = null;
-		this.listCacheHasVersionInfo = false;
+		this.listVersionsExpireAt = 0;
 		this.listCacheGeneration += 1;
 		// 允许下一次 list() 立刻发起新请求，而不是复用失效前的 inflight。
 		this.listInflight = null;
@@ -112,12 +114,15 @@ export class ExtensionManager {
 	/**
 	 * 列出扩展。
 	 * - forceRefresh=false：优先返回内存缓存；无缓存时做一次轻量扫描（跳过 npm view）。
-	 * - forceRefresh=true：强制重新 `pi list`，并补充 npm 版本信息。
+	 * - forceRefresh=true：需要版本信息。后台短时复用，手动刷新额外传 refreshRemote=true。
 	 */
 	async list(forceRefresh = false, refreshRemote = false): Promise<PiExtensionListResult> {
-		if (forceRefresh && refreshRemote && !this.listInflightForce) this.invalidateListCache();
-		// 有缓存且（非强制刷新，或缓存已含版本信息）时直接返回。
-		if (this.listCache && (!forceRefresh || this.listCacheHasVersionInfo)) {
+		const registry = pluginRegistryUrl(this.getSettings().pluginRegistry);
+		if (this.listRegistry !== registry || (forceRefresh && refreshRemote && !this.listInflightForce)) {
+			this.invalidateListCache();
+			this.listRegistry = registry;
+		}
+		if (this.listCache && (!forceRefresh || Date.now() < this.listVersionsExpireAt)) {
 			return this.listCache;
 		}
 		// 已有同级或更强请求在飞时复用，避免并发打爆 pi/npm。
@@ -129,15 +134,15 @@ export class ExtensionManager {
 		const generation = this.listCacheGeneration;
 		const requestSequence = ++this.listRequestSequence;
 		this.listInflightForce = forceRefresh;
-		const request = this.loadList(forceRefresh)
+		const request = this.loadList(forceRefresh, registry)
 			.then((result) => {
-				if (generation !== this.listCacheGeneration || requestSequence !== this.listRequestSequence) {
+				if (generation !== this.listCacheGeneration || requestSequence !== this.listRequestSequence || registry !== pluginRegistryUrl(this.getSettings().pluginRegistry)) {
 					// 失效前或被更强刷新取代的调用方也必须拿到最新列表，
 					// 否则慢到的轻量扫描会覆盖已包含版本信息的强制刷新缓存。
 					return this.list(forceRefresh);
 				}
 				this.listCache = result;
-				this.listCacheHasVersionInfo = forceRefresh;
+				this.listVersionsExpireAt = forceRefresh ? Date.now() + VERSION_CACHE_MS : 0;
 				return result;
 			})
 			.finally(() => {
@@ -151,7 +156,7 @@ export class ExtensionManager {
 		return request;
 	}
 
-	private async loadList(includeVersionInfo: boolean): Promise<PiExtensionListResult> {
+	private async loadList(includeVersionInfo: boolean, registry: PluginRegistryUrl): Promise<PiExtensionListResult> {
 		const raw = await this.runPi(["list"], 20_000);
 		const parsed = this.parseListOutput(raw);
 		await Promise.all(
@@ -170,11 +175,19 @@ export class ExtensionManager {
 				}
 			}),
 		);
-		// npm view 是扩展页变慢的主因；默认列表先跳过，只有手动刷新时再查更新。
+		// 同一轮扫描可跨作用域复用远端查询，已安装版本仍按各自路径读取。
+		const versions = new Map<string, Promise<string>>();
+		const latest = (spec: string) => {
+			const pending = versions.get(spec);
+			if (pending) return pending;
+			const request = this.npmViewVersion(spec, registry);
+			versions.set(spec, request);
+			return request;
+		};
 		const piInstalled = [];
 		for (let offset = 0; offset < parsed.length; offset += 4) {
 			const batch = parsed.slice(offset, offset + 4);
-			piInstalled.push(...(includeVersionInfo ? await Promise.all(batch.map((extension) => this.enrichExtensionVersion(extension))) : batch));
+			piInstalled.push(...(includeVersionInfo ? await Promise.all(batch.map((extension) => this.enrichExtensionVersion(extension, latest))) : batch));
 		}
 
 		// 扫描本地自动发现的扩展（~/.pi/agent/extensions/ 下的 .ts/.js 文件、
@@ -548,7 +561,7 @@ export class ExtensionManager {
 	private checkingUpdate = false;
 
 	/** Only allow an installed, unambiguous user package through the guarded queue. */
-	async updateCheckedExtension(source: string): Promise<PiCliUpdateResult> {
+	async updateCheckedExtension(source: string, targetVersion?: string): Promise<PiCliUpdateResult> {
 		if (this.checkingUpdate) throw new Error(this.translate("mainExtension.commandFailed"));
 		this.checkingUpdate = true;
 		try {
@@ -561,15 +574,19 @@ export class ExtensionManager {
 			const after = (await this.list(false)).extensions.find((entry) => entry.source === source && entry.scope === "user");
 			if (!after?.currentVersion) throw new Error(this.translate("mainExtension.versionCheckFailed"));
 			const changed = compareVersions(after.currentVersion, before.currentVersion);
-			if (changed < 0) throw new Error(this.translate("mainExtension.versionCheckFailed"));
-			return { ...result, updated: changed > 0 };
+			const target = targetVersion ?? before.latestVersion;
+			// A successful CLI exit can still leave the old (or a lagging mirror) version installed.
+			const reached = !target || after.currentVersion === target ||
+				(/^v?\d+\.\d+\.\d+$/.test(after.currentVersion) && compareVersions(after.currentVersion, target) >= 0);
+			const failed = result.failed || changed < 0 || !reached;
+			return { ...result, installedVersion: after.currentVersion, updated: !failed && changed > 0, failed };
 		} finally {
 			this.invalidateListCache();
 			this.checkingUpdate = false;
 		}
 	}
 
-	private async enrichExtensionVersion(extension: PiExtensionSummary): Promise<PiExtensionSummary> {
+	private async enrichExtensionVersion(extension: PiExtensionSummary, latest: (spec: string) => Promise<string>): Promise<PiExtensionSummary> {
 		if (matchesExtensionPackage(extension, APP_SNAPSHOT_PACKAGE) && this.builtInRoots) {
 			try {
 				const release = await getAppSnapshotRelease(this.builtInRoots);
@@ -582,15 +599,15 @@ export class ExtensionManager {
 		const packageName = npmTrackingSpec(extension.source);
 		if (!packageName) return this.enrichGitVersion(extension);
 		try {
-			const [currentVersion, latestVersion] = await Promise.all([this.readInstalledVersion(extension.path), this.npmViewVersion(packageName)]);
+			const latestVersion = await latest(packageName);
+			const currentVersion = extension.currentVersion;
 			return {
 				...extension,
 				currentVersion,
 				latestVersion,
 				hasUpdate: Boolean(currentVersion && latestVersion && compareVersions(latestVersion, currentVersion) > 0),
 			};
-		} catch (error) {
-			console.error("[ExtensionManager] Extension version check failed", error);
+		} catch {
 			return { ...extension, updateError: this.translate("mainExtension.versionCheckFailed") };
 		}
 	}
@@ -627,19 +644,23 @@ export class ExtensionManager {
 		return parsed.version;
 	}
 
-	private npmViewVersion(packageName: string) {
+	private npmViewVersion(packageName: string, registry?: PluginRegistryUrl) {
 		const managed = isManagedDistribution() && !this.wslEnvironment ? resolveManagedPiRuntime() : null;
 		// Managed builds keep their bundled Node/npm; only external installs read this override.
 		const configured = managed ? ["npm"] : readConfiguredNpmCommand(join(this.agentDir, "settings.json"));
+		const args = ["view", packageName, "version"];
+		// Pi 内核继续沿用原有策略：托管版固定官方源，外部版遵循原命令配置。
+		if (managed || registry) args.push("--registry", registry ?? OFFICIAL_NPM_REGISTRY);
 		const invocation = managed
-			? { command: managed.node, args: [join(dirname(managed.node), "node_modules", "npm", "bin", "npm-cli.js"), "view", packageName, "version", "--registry", "https://registry.npmjs.org/"], shell: false, pathPrefix: undefined, windowsVerbatimArguments: false }
-			: this.locator.createInvocation(configured[0], [...configured.slice(1), "view", packageName, "version"]);
+			? { command: managed.node, args: [join(dirname(managed.node), "node_modules", "npm", "bin", "npm-cli.js"), ...args], shell: false, pathPrefix: undefined, windowsVerbatimArguments: false }
+			: this.locator.createInvocation(configured[0], [...configured.slice(1), ...args]);
+		const env = this.locator.createProcessEnv(this.getSettings(), invocation.pathPrefix);
 		return new Promise<string>((resolve, reject) => {
 			execFile(
 				invocation.command,
 				invocation.args,
 				{
-					env: this.locator.createProcessEnv(this.getSettings(), invocation.pathPrefix),
+					env: registry ? pluginRegistryEnv(env, registry) : env,
 					shell: invocation.shell,
 					windowsHide: true,
 					timeout: 30_000,
@@ -772,7 +793,9 @@ export class ExtensionManager {
 		const invocation = this.locator.createInvocation(command, finalArgs, {
 			wslCwd: this.wslEnvironment && runtimeCwd ? runtimeCwd : undefined,
 		});
-		const env = this.locator.createProcessEnv(settings, invocation.pathPrefix, invocation.wsl);
+		const baseEnv = this.locator.createProcessEnv(settings, invocation.pathPrefix, invocation.wsl);
+		const npmPlugin = (args[0] === "install" || args[0] === "update") && (args[1]?.startsWith("npm:") || args[1] === "--extensions");
+		const env = npmPlugin ? pluginRegistryEnv(baseEnv, pluginRegistryUrl(settings.pluginRegistry), Boolean(invocation.wsl)) : baseEnv;
 		// list/remove 默认走离线模式避免配置页被网络拖慢；store install 与 update 显式允许联网，
 		// 否则 pi 只会返回简化的结果，无法真正完成包安装/更新。
 		if (options.offline !== false) env.PI_OFFLINE = "1";
@@ -789,13 +812,9 @@ export class ExtensionManager {
 					encoding: "utf8",
 					windowsVerbatimArguments: invocation.windowsVerbatimArguments,
 				},
-				(error, stdout, stderr) => {
+				(error, stdout) => {
 					if (error) {
-						console.error("[ExtensionManager] pi command failed", {
-							args: finalArgs,
-							error: error.message,
-							stderr: stderr.trim(),
-						});
+						console.error("[ExtensionManager] pi command failed", { command: args[0], code: error.code });
 						reject(new Error(this.translate("mainExtension.commandFailed")));
 						return;
 					}

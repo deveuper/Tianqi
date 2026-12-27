@@ -43,7 +43,7 @@ function matchesSearch(value: string, search: string): boolean {
 const UNGROUPED_GROUP_KEY = "__web_ungrouped__";
 
 /** 未分组会话列表的会话行 + 「更多会话」折叠按钮。 */
-function SessionRows(props: { sessions: WebSession[]; runtimeFor: (sessionId: string) => WebRuntime | undefined; activeSessionId: string; showAll: boolean; onToggleShowAll: () => void; onSelect: (sessionId: string) => void }) {
+function SessionRows(props: { sessions: WebSession[]; waiting: ReadonlySet<string>; runtimeFor: (sessionId: string) => WebRuntime | undefined; activeSessionId: string; showAll: boolean; onToggleShowAll: () => void; onSelect: (sessionId: string) => void }) {
 	const { sessions, runtimeFor, activeSessionId, showAll, onToggleShowAll, onSelect } = props;
 	const visible = showAll ? sessions : sessions.slice(0, 5);
 	const hiddenCount = sessions.length - visible.length;
@@ -57,6 +57,7 @@ function SessionRows(props: { sessions: WebSession[]; runtimeFor: (sessionId: st
 						<div className="conversation-body min-w-0 flex-1">
 							<div className="conversation-title flex min-w-0 items-center gap-1.5">
 								<strong className={cn("min-w-0 flex-1 truncate", runtime ? "font-medium" : "font-normal text-muted-foreground/90")}>{session.title || t("common.untitled")}</strong>
+								{props.waiting.has(session.id) && <span className="shrink-0 rounded bg-amber-500/15 px-1.5 text-xs text-foreground">{t("settings.sound.waiting")}</span>}
 								{/* 后端徽标（C18 同源）：dsh 会话显示鲸鱼 logo，pi 会话显示 pi logo */}
 								<SessionBackendMark backend={session.backend} className="size-4 shrink-0 rounded" />
 							</div>
@@ -111,13 +112,24 @@ export function WebSidebar(props: {
 		});
 	};
 
-	const runtimeFor = (sessionId: string): WebRuntime | undefined => state.runtimes.find((runtime) => runtime.sessionId === sessionId);
+	const runtimes = useMemo(() => new Map(state.runtimes.map((runtime) => [runtime.sessionId, runtime])), [state.runtimes]);
+	const runtimeFor = (sessionId: string) => runtimes.get(sessionId);
+	const waiting = useMemo(() => new Set(state.pendingUiRequests?.map((request) => request.sessionId)), [state.pendingUiRequests]);
 
 	/** 项目按最近打开时间降序（chat 项目恒置顶），与桌面端按时间感知一致 */
 	const sortedProjects = useMemo(() => [...state.projects].sort((a, b) => Number(b.kind === "chat") - Number(a.kind === "chat") || (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0)), [state.projects]);
 
-	/** 会话按最近活动时间降序（最新在上） */
-	const sortedSessions = useMemo(() => [...state.sessions].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)), [state.sessions]);
+	/** 先展示需要确认的会话，组内仍按最近活动时间排列。 */
+	const sortedSessions = useMemo(() => [...state.sessions].sort((a, b) => Number(waiting.has(b.id)) - Number(waiting.has(a.id)) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0)), [state.sessions, waiting]);
+	const byProject = useMemo(() => {
+		const index = new Map<string, WebSession[]>();
+		for (const session of sortedSessions) {
+			const group = index.get(session.projectId);
+			if (group) group.push(session);
+			else index.set(session.projectId, [session]);
+		}
+		return index;
+	}, [sortedSessions]);
 
 	const toggleSessionExpand = (projectId: string) => {
 		setExpandedSessionProjects((current) => {
@@ -214,7 +226,7 @@ export function WebSidebar(props: {
 					{/* 项目/会话树 */}
 					<div className="conversation-list min-h-0 flex-1 overflow-y-auto">
 						{sortedProjects.map((project) => {
-							const projectSessions = sortedSessions.filter((session) => session.projectId === project.id).filter((session) => matchesSearch(session.title || session.id, search.trim()));
+							const projectSessions = (byProject.get(project.id) ?? []).filter((session) => matchesSearch(session.title || session.id, search.trim()));
 							const expanded = searching || expandedProjects.has(project.id);
 							const showAllSessions = searching || expandedSessionProjects.has(project.id);
 							const projectName = displayProjectName(project);
@@ -247,7 +259,7 @@ export function WebSidebar(props: {
 									</div>
 									{expanded && (
 										<div className="project-children mt-2 flex flex-col gap-2 px-1 pb-1">
-											<SessionRows sessions={projectSessions} runtimeFor={runtimeFor} activeSessionId={activeSessionId} showAll={showAllSessions} onToggleShowAll={() => toggleSessionExpand(project.id)} onSelect={props.onSelectSession} />
+											<SessionRows waiting={waiting} sessions={projectSessions} runtimeFor={runtimeFor} activeSessionId={activeSessionId} showAll={showAllSessions} onToggleShowAll={() => toggleSessionExpand(project.id)} onSelect={props.onSelectSession} />
 											{projectSessions.length === 0 && <div className="px-6 py-1 text-caption text-muted-foreground">{t("web.noSessions")}</div>}
 										</div>
 									)}
@@ -269,7 +281,7 @@ export function WebSidebar(props: {
 									</div>
 								</div>
 								<div className="project-children mt-2 flex flex-col gap-2 px-1 pb-1">
-									<SessionRows sessions={ungroupedSessions} runtimeFor={runtimeFor} activeSessionId={activeSessionId} showAll={showAllUngrouped} onToggleShowAll={() => toggleUngroupedExpand()} onSelect={props.onSelectSession} />
+									<SessionRows waiting={waiting} sessions={ungroupedSessions} runtimeFor={runtimeFor} activeSessionId={activeSessionId} showAll={showAllUngrouped} onToggleShowAll={() => toggleUngroupedExpand()} onSelect={props.onSelectSession} />
 								</div>
 							</div>
 						)}

@@ -8,6 +8,7 @@
  * - tool-invocation part → 工具卡片（复用桌面 tool-card 视觉）
  * - 流式期间底部显示响应指示器；出错显示诊断卡
  */
+import { questionKey } from "./webEfficiency";
 import { Fragment, memo, useEffect, useRef, useState } from "react";
 import { ArrowDown, Brain, ChevronDown, ChevronRight, ChevronUp, Wrench } from "lucide-react";
 import type { UIMessage } from "ai";
@@ -426,7 +427,7 @@ export function WebTimeline(props: {
 				{/* 错误诊断卡 */}
 				{error ? <div className="diagnostic-card tone-error p-3 text-control text-danger">{error}</div> : null}
 
-				{props.pendingUiRequest && props.onRespondUi ? <WebAskCard request={props.pendingUiRequest} busy={Boolean(props.uiResponding)} onRespond={props.onRespondUi} /> : null}
+				{props.pendingUiRequest && props.onRespondUi ? <WebAskCard key={questionKey(props.pendingUiRequest)} request={props.pendingUiRequest} busy={Boolean(props.uiResponding)} onRespond={props.onRespondUi} /> : null}
 			</div>
 
 			{showScrollToBottom && (

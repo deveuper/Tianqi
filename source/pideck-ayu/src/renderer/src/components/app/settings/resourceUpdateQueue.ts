@@ -18,8 +18,11 @@ export type ResourceUpdateRow = {
 };
 
 export function packageUpdateRows(packages: readonly PiExtensionSummary[]): ResourceUpdateRow[] {
-	return packages.filter((item) => !item.builtIn).map((item) => {
-		const singleOwner = item.scope === "user" && packages.filter((entry) => !entry.builtIn && entry.source === item.source).length === 1;
+	const external = packages.filter((item) => !item.builtIn);
+	const owners = new Map<string, number>();
+	for (const item of external) owners.set(item.source, (owners.get(item.source) ?? 0) + 1);
+	return external.map((item) => {
+		const singleOwner = item.scope === "user" && owners.get(item.source) === 1;
 		const revisions = item.gitUpdate;
 		const status = item.updateError || item.loadError ? "error" : revisions ? (revisions.currentCommit === revisions.remoteCommit ? "current" : "different")
 			: item.hasUpdate && singleOwner ? "available" : item.hasUpdate === false && item.currentVersion && item.latestVersion ? "current" : "manual";
@@ -57,9 +60,9 @@ function contentRow(kind: "builtinExtensions" | "builtinSkills", branch: Resourc
 	};
 }
 
-export async function readResourceUpdateRows(api: PiDesktopApi, branch: ResourceUpdateBranch, managed: boolean): Promise<ResourceUpdateRow[]> {
+export async function readResourceUpdateRows(api: PiDesktopApi, branch: ResourceUpdateBranch, managed: boolean, refreshRemote = true): Promise<ResourceUpdateRow[]> {
 	const [packages, extensions, skills, userSkills, mcp] = await Promise.allSettled([
-		api.extensions.list(true, true),
+		api.extensions.list(true, refreshRemote),
 		api.extensions.builtInCheck(branch),
 		api.contentStore.skillsCheck(branch),
 		api.skills.list(),

@@ -24,20 +24,38 @@ export function imageBlobUrl(ref: string): string {
 	return `${IMAGE_BLOB_PROTOCOL}://blob/${encodeURIComponent(ref)}`;
 }
 
+const imageMime = /^image\/[a-z0-9.+_-]+$/i;
+
+/** 供应商可能直接给 data URL。只解析短头部，避免对大图做整串转换。 */
+function inlinePayload(data?: string, mimeType?: string): ImageBlobPayload | null {
+	if (!data) return null;
+	if (!/^data:/i.test(data)) {
+		return { data, mimeType: mimeType && imageMime.test(mimeType) ? mimeType : "image/png" };
+	}
+	const comma = data.indexOf(",");
+	if (comma < 0 || comma > 512) return null;
+	const parts = data.slice(5, comma).toLowerCase().split(";");
+	const type = parts[0];
+	if (!type || !imageMime.test(type) || parts.at(-1) !== "base64") return null;
+	const bytes = data.slice(comma + 1).trim();
+	return bytes && !/^data:/i.test(bytes) ? { data: bytes, mimeType: type } : null;
+}
+
 /**
  * 解析 `<img src>`：内联 base64 优先，其次落盘引用；两者都缺失返回 null
  * （调用方不要回退成空串 data URL，那会得到一张白图而不是「无图」）。
  */
 export function imageContentSrc(image: Pick<ImageContent, "data" | "mimeType" | "ref"> | null | undefined): string | null {
 	if (!image) return null;
-	if (image.data) return `data:${image.mimeType};base64,${image.data}`;
+	const payload = inlinePayload(image.data, image.mimeType);
+	if (payload) return `data:${payload.mimeType};base64,${payload.data}`;
 	if (image.ref) return imageBlobUrl(image.ref);
 	return null;
 }
 
 /** 图片是否可显示（有 data 或 ref）。 */
 export function hasImageSource(image: Pick<ImageContent, "data" | "ref"> | null | undefined): boolean {
-	return Boolean(image && (image.data || image.ref));
+	return Boolean(image && (image.ref || inlinePayload(image.data)));
 }
 
 /** 按需取回图片 base64 的读取器（渲染层由 preload 的 imagegen.readImageBlob 提供）。 */
@@ -50,12 +68,13 @@ export type ImageBlobReader = (ref: string) => Promise<ImageBlobPayload | null>;
  */
 export async function loadImageBase64(image: Pick<ImageContent, "data" | "mimeType" | "ref"> | null | undefined, readBlob: ImageBlobReader): Promise<ImageBlobPayload | null> {
 	if (!image) return null;
-	if (image.data) return { data: image.data, mimeType: image.mimeType };
+	const inline = inlinePayload(image.data, image.mimeType);
+	if (inline) return inline;
 	if (!image.ref) return null;
 	try {
 		const payload = await readBlob(image.ref);
 		if (!payload?.data) return null;
-		return { data: payload.data, mimeType: payload.mimeType || image.mimeType };
+		return inlinePayload(payload.data, payload.mimeType || image.mimeType);
 	} catch {
 		// blob 缺失 / IPC 失败：按「取不到图」处理，不抛给 UI 事件链
 		return null;

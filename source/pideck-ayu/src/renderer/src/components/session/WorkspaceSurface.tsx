@@ -160,7 +160,7 @@ function FilesPanel(props: {
 	// 折叠中间包开关：IDEA 式把单子目录链合并成点分节点，深包结构一行展示。
 	const [compactPackages, setCompactPackages] = useAtom(compactMiddlePackagesAtom);
 	// 文件名搜索（issue #215）：状态域在 hook，面板只转发输入与关闭
-	const fileSearch = useFileSearch({ projectId: props.projectId });
+	const fileSearch = useFileSearch({ projectId: props.projectId, projectRoot: props.projectRoot });
 	const [searchOpen, setSearchOpen] = useState(false);
 	// 面板容器：退出搜索后把焦点收回来，否则焦点落到 body，之后的 Ctrl+F / 输入即搜索都收不到键
 	const panelRef = useRef<HTMLDivElement | null>(null);

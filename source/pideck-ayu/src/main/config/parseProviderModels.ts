@@ -49,6 +49,13 @@ function listedEfforts(value: unknown): ThinkingLevelMap | undefined {
 	return Object.fromEntries(levels.map((level) => [level, value.includes(level) ? level : null]));
 }
 
+/** Magpie lists either effort records or names. Keep aliases for routing groups intact. */
+function gatewayEfforts(model: Record<string, unknown>): ThinkingLevelMap | undefined {
+	const data = model.supported_reasoning_levels;
+	const efforts = Array.isArray(data) ? data.map((entry) => typeof entry === "string" ? entry : record(entry).effort) : undefined;
+	return listedEfforts(efforts) ?? listedEfforts(model.reasoning_levels);
+}
+
 /** Kimi separates the thinking toggle from adjustable efforts; Pi's native off path needs no wire value. */
 function unifiedEffortMap(value: unknown): ThinkingLevelMap | undefined {
 	const reasoning = record(value);
@@ -115,11 +122,11 @@ export function parseProviderModelsResponse(body: unknown, apiType?: string): Fe
 		const unifiedReasoning = reasoningType === "only" || reasoningType === "both" ? true : reasoningType === "none" ? false : undefined;
 		const declaredReasoning = typeof model.reasoning === "boolean" ? model.reasoning : typeof reasoningEnabled === "boolean" ? reasoningEnabled : (supported(capabilities.thinking) ?? (reasoningParameter ? true : undefined) ?? unifiedReasoning);
 		const imageInput = supported(capabilities.image_input);
-		const input = declaredInput(model.input) ?? declaredInput(record(model.architecture).input_modalities) ?? (imageInput === undefined ? undefined : imageInput ? ["text", "image"] : ["text"]) ?? declaredInput(record(model.modalities).input);
+		const input = declaredInput(model.input) ?? declaredInput(record(model.architecture).input_modalities) ?? (imageInput === undefined ? undefined : imageInput ? ["text", "image"] : ["text"]) ?? declaredInput(record(model.modalities).input) ?? declaredInput(model.modalities);
 		// Only an explicit valid list can select effort labels. Its default is not
 		// another supported level and must not change the user's conversation setting.
 		const unifiedEfforts = unifiedEffortMap(model.reasoning);
-		const thinkingLevelMap = parseThinkingLevelMap(model.thinkingLevelMap) ?? listedEfforts(model.supported_reasoning_efforts ?? model.reasoning_efforts ?? record(model.reasoning).variants) ?? effortMap(capabilities.effort, record(capabilities.thinking).types) ?? unifiedEfforts;
+		const thinkingLevelMap = parseThinkingLevelMap(model.thinkingLevelMap) ?? listedEfforts(model.supported_reasoning_efforts ?? model.reasoning_efforts ?? record(model.reasoning).variants) ?? gatewayEfforts(model) ?? effortMap(capabilities.effort, record(capabilities.thinking).types) ?? unifiedEfforts;
 		const reasoning = declaredReasoning ?? (thinkingLevelMap && Object.entries(thinkingLevelMap).some(([level, wire]) => level !== "off" && typeof wire === "string") ? true : undefined);
 		models.push({
 			id,

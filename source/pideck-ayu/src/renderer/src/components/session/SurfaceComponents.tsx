@@ -31,6 +31,10 @@ function MessageImage(props: {
 	useEffect(() => {
 		const el = ref.current;
 		if (!el) return;
+		if (typeof IntersectionObserver === "undefined") {
+			setInView(true);
+			return;
+		}
 		const observer = new IntersectionObserver(
 			(entries) => {
 				if (entries[0]?.isIntersecting) {
@@ -43,7 +47,8 @@ function MessageImage(props: {
 		observer.observe(el);
 		return () => observer.disconnect();
 	}, []);
-	return <img ref={ref} src={inView ? props.src : undefined} alt={props.alt} className={`${props.className}${!inView && props.placeholderClass ? ` ${props.placeholderClass}` : ""}`} loading="lazy" decoding="async" onClick={props.onClick} />;
+	// 观察器已负责按需挂载，虚拟列表里的图片避免再等待一次原生懒加载。
+	return <img ref={ref} src={inView ? props.src : undefined} alt={props.alt} className={`${props.className}${!inView && props.placeholderClass ? ` ${props.placeholderClass}` : ""}`} decoding="async" onClick={props.onClick} />;
 }
 import { summarizeMessage, type RenderMessage, type ComposerSuggestionResult, type ComposerTrigger, groupToolMessages, buildOutline, detectTrigger, applySuggestion, clearSuggestionTrigger, buildSuggestionItems, mergeCommands, matches, displayPath, flattenFiles } from "../app/AppUtils";
 import { Textarea } from "../ui-shadcn/textarea";

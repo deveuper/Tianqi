@@ -311,7 +311,7 @@ const api = {
 		/** 读取二进制文件为 base64；scope 存在时主进程限制到对应 ProjectStore 根目录。 */
 		readBase64: (path: string, maxBytes?: number, scope?: ProjectFileAccessScope) => ipcRenderer.invoke(ipcChannels.filesReadBase64, path, maxBytes, scope) as Promise<string>,
 		/** 保存项目来源文件时复用读取 scope，主进程据此校验真实写入路径。 */
-		writeContent: (path: string, content: string, scope?: ProjectFileAccessScope) => ipcRenderer.invoke(ipcChannels.filesWriteContent, path, content, scope) as Promise<void>,
+		writeContent: (path: string, content: string, scope?: ProjectFileAccessScope, saved?: string) => ipcRenderer.invoke(ipcChannels.filesWriteContent, path, content, scope, saved) as Promise<void>,
 		delete: (path: string, recursive?: boolean) => ipcRenderer.invoke(ipcChannels.filesDelete, path, recursive) as Promise<void>,
 		/** 复制来源路径到目标目录（支持文件和目录递归），返回目标路径列表 */
 		copy: (sourcePaths: string[], targetDir: string) => ipcRenderer.invoke(ipcChannels.filesCopy, sourcePaths, targetDir) as Promise<string[]>,
@@ -963,7 +963,7 @@ const api = {
 		removeBuiltIn: (source: string) => ipcRenderer.invoke(ipcChannels.extensionsRemoveBuiltIn, source) as Promise<void>,
 		restoreBuiltIn: (source: string) => ipcRenderer.invoke(ipcChannels.extensionsRestoreBuiltIn, source) as Promise<void>,
 		update: () => ipcRenderer.invoke(ipcChannels.extensionsUpdate) as Promise<PiCliUpdateResult>,
-		updateOne: (source: string, checked?: boolean) => ipcRenderer.invoke(ipcChannels.extensionsUpdateOne, source, checked) as Promise<PiCliUpdateResult>,
+		updateOne: (source: string, checked?: boolean, targetVersion?: string) => ipcRenderer.invoke(ipcChannels.extensionsUpdateOne, source, checked, targetVersion) as Promise<PiCliUpdateResult>,
 		catalog: (query: import("../shared/types").PiPackageCatalogQuery) => ipcRenderer.invoke(ipcChannels.extensionsCatalog, query) as Promise<import("../shared/types").PiPackageCatalog>,
 		translateDescription: (name: string, description: string) => ipcRenderer.invoke(ipcChannels.extensionsTranslateDescription, name, description) as Promise<string>,
 		// ── 内置扩展热更新（版本号不跟应用版本走；检测走 AtomGit，更新写 userData 覆盖层）──

@@ -23,7 +23,7 @@ const API_LABELS: Record<ProviderPreset["api"], string> = {
 	"google-generative-ai": "Gemini",
 };
 
-/** Provider defaults only; selecting one leaves credentials and model drafts untouched. */
+/** Connection defaults only. The add form isolates local Magpie credentials. */
 export function ProviderPresetPicker(props: { disabled?: boolean; initialSelectedId?: string; onSelect: (preset: ProviderPreset) => void }) {
 	const [selectedId, setSelectedId] = useState(props.initialSelectedId ?? "");
 	const [group, setGroup] = useState<PresetGroup>("all");

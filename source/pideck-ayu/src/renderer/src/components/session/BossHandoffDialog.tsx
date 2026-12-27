@@ -8,6 +8,18 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "../ui-shadcn/input";
 
 const recipients = { codex: "Codex", claude: "Claude Code", dsh: "DeepSeek Harness", zcode: "Z Code", moa: "MoA" };
+const pinKey = "tianqi.boss.pinnedProvider";
+const presets = ["review", "speed", "plugins"] as const;
+
+function pinnedProvider() {
+	try {
+		const id = localStorage.getItem(pinKey);
+		return id && Object.hasOwn(recipients, id) ? id : "";
+	} catch {
+		return "";
+	}
+}
+
 const selectClass = "h-9 min-w-0 rounded-md border bg-background px-2 text-foreground";
 const formatCount = new Intl.NumberFormat("en-US");
 
@@ -54,7 +66,9 @@ function BossUsageTable({ snapshot }: { snapshot: BossWidgetState }) {
 
 /** Prepare a handoff in the existing draft. Pi owns authorization, execution and status. */
 export function BossHandoffDialog(props: { snapshot?: BossWidgetState; canSend: boolean; onCancel?: () => void; onCommand: (command: string) => void; onPrepare: (route: BossComposerRoute) => void; onClose: () => void }) {
-	const [target, setTarget] = useState("codex");
+	const [pin, setPin] = useState(pinnedProvider);
+	const [target, setTarget] = useState(pin || "codex");
+	const [preset, setPreset] = useState<(typeof presets)[number] | null>(null);
 	const [groupNames, setGroupNames] = useState<Record<string, string>>({});
 	const group = groupNames[target] ?? "";
 	const setGroup = (name: string) => setGroupNames((previous) => ({ ...previous, [target]: name }));
@@ -101,7 +115,8 @@ export function BossHandoffDialog(props: { snapshot?: BossWidgetState; canSend: 
 					)}
 				</div>
 				{props.snapshot && resultGroups.length > 0 && <BossUsageTable snapshot={props.snapshot} />}
-				<label className="grid gap-1 text-sm">
+				<div className="flex items-end gap-2">
+				<label className="grid min-w-0 flex-1 gap-1 text-sm">
 					{t("boss.recipient")}
 					<select
 						className={selectClass}
@@ -111,13 +126,24 @@ export function BossHandoffDialog(props: { snapshot?: BossWidgetState; canSend: 
 							if (event.target.value === "moa" && from === "moa") setSource("");
 						}}
 					>
-						{Object.entries(recipients).map(([key, label]) => (
+						{Object.entries(recipients).sort(([a], [b]) => Number(b === pin) - Number(a === pin)).map(([key, label]) => (
 							<option key={key} value={key}>
 								{label}
 							</option>
 						))}
 					</select>
 				</label>
+				<Button type="button" variant="outline" aria-pressed={pin === target} onClick={() => {
+					const next = pin === target ? "" : target;
+					setPin(next);
+					try {
+						if (next) localStorage.setItem(pinKey, next);
+						else localStorage.removeItem(pinKey);
+					} catch { /* Keep this choice for the open dialog. */ }
+				}}>
+					{t(pin === target ? "boss.unpin" : "boss.pin")}
+				</Button>
+				</div>
 				{recipientGroups.length > 0 && (
 					<label className="grid gap-1 text-sm">
 						{t("boss.knownGroups")}
@@ -179,12 +205,23 @@ export function BossHandoffDialog(props: { snapshot?: BossWidgetState; canSend: 
 						</div>
 					</details>
 				)}
+				<div className="grid gap-2">
+					<div className="flex flex-wrap items-center gap-2">
+						<span className="text-xs text-muted-foreground">{t("boss.notes")}</span>
+						{presets.map((key) => (
+							<Button key={key} type="button" size="sm" variant={preset === key ? "default" : "outline"} aria-pressed={preset === key} onClick={() => setPreset(preset === key ? null : key)}>
+								{t(`boss.label.${key}`)}
+							</Button>
+						))}
+					</div>
+					{preset && <p className="text-xs leading-relaxed text-muted-foreground">{t(`boss.note.${preset}`)}</p>}
+				</div>
 				<DialogFooter>
 					<Button
 						disabled={!validGroup || !validSource}
 						onClick={() => {
 							props.onClose();
-							props.onPrepare({ target: namedGroup ? `${target}/${namedGroup}` : target, ...(from ? { from } : {}) });
+							props.onPrepare({ ...(preset ? { instruction: t(`boss.note.${preset}`) } : {}), target: namedGroup ? `${target}/${namedGroup}` : target, ...(from ? { from } : {}) });
 						}}
 					>
 						{t("boss.prepare")}

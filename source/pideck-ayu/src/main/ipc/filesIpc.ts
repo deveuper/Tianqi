@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import { ipcChannels } from "../../shared/ipc";
 import type { FileManagerInfo, ProjectFileAccessScope, ProjectWorkspace } from "../../shared/types/project";
 import type { FileSearchResult } from "../../shared/types";
+import { writeEditorText } from "../files/writeEditorText";
 import { detectFileManager, openFileManagerAt } from "../files/FileManager";
 import { createProjectFileReadBoundary, resolveProjectFileReadPath, type ProjectFileReadBoundary } from "../files/projectFileAccess";
 import type { FileSystemService } from "../fs/FileSystemService";
@@ -247,12 +248,14 @@ export function registerFilesIpc({ fileSystemService, projectStore, settingsStor
 		}
 	});
 
-	ipcMain.handle(ipcChannels.filesWriteContent, async (_event, path: unknown, content: unknown, scope?: unknown) => {
+	ipcMain.handle(ipcChannels.filesWriteContent, async (_event, path: unknown, content: unknown, scope?: unknown, saved?: unknown) => {
 		if (typeof content !== "string") throw new Error("Invalid file content");
 		const boundary = await resolveProjectReadBoundary(scope);
 		// 已存在的项目文件沿用读取边界的 realpath 校验，阻止 tab 打开后替换 symlink 再保存越界。
 		const writablePath = await resolveReadablePath(path, boundary);
-		await writeFile(writablePath, content, "utf8");
+		if (saved === undefined) await writeFile(writablePath, content, "utf8");
+		else if (typeof saved === "string") await writeEditorText(writablePath, content, saved);
+		else throw new Error("Invalid editor baseline");
 		void appLogger.info("file", "File written", {
 			path: writablePath,
 			bytes: Buffer.byteLength(content, "utf8"),

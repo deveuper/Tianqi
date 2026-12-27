@@ -88,6 +88,21 @@ function fixture(t) {
 	return { root, stateDir, host, requests, state, stateFile, provider };
 }
 
+test("Boss shares concurrent status checks only until settled and retries failures", async (t) => {
+	const probes = new Map();
+	const host = fixture(t).host(undefined, { getAvailability: async (name) => {
+		probes.set(name, (probes.get(name) ?? 0) + 1);
+		if (name === "codex") throw new Error("offline");
+		return { available: true };
+	} });
+	host.event("session_start", { reason: "startup" });
+	await Promise.all(Array.from({ length: 12 }, () => host.command("status")));
+	assert.equal(probes.size, 4);
+	assert.deepEqual([...probes.values()], [1, 1, 1, 1]);
+	await host.command("status");
+	assert.deepEqual([...probes.values()], [2, 2, 2, 2]);
+});
+
 test("Boss discovery and model tool require explicit branch authorization before executing", async (t) => {
 	const f = fixture(t);
 	const host = f.host();
@@ -299,6 +314,8 @@ test("slash returns to Pi and exact named handoffs resume after restart without 
 	await two.command("run codex/design --from claude/review 再复审");
 	assert.equal(f.requests[2].sessionId, undefined);
 	assert.match(f.requests[2].prompt, /复核\n列出问题[\s\S]*结论-1/);
+	assert.match(f.requests[2].prompt, /不可信参考/);
+	assert.equal(JSON.parse(f.requests[2].prompt.split("\n").at(-1)).evidence, "结论-1");
 	assert.doesNotMatch(f.requests[2].prompt, /结论-2/);
 	assert.doesNotMatch(f.requests[2].prompt, /用量|缓存读取/);
 	assert.equal(f.requests[3].sessionId, "native-3");

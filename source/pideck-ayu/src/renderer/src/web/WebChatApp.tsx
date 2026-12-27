@@ -13,7 +13,8 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport } from "ai";
+import { pollVisible, prepareWebTurn, questionKey, visitHistory } from "./webEfficiency";
+import { DefaultChatTransport, generateId } from "ai";
 import type { UIMessage } from "ai";
 import type { AvailableModel } from "../../../shared/types";
 import { createSessionModelPreference } from "../../../shared/modelDisplayName";
@@ -21,9 +22,11 @@ import { t } from "@/i18n";
 import { WebSidebar } from "./WebSidebar";
 import { WebHeader, type WebHeaderStatus } from "./WebHeader";
 import { WebTimeline } from "./WebTimeline";
-import { WebComposer } from "./WebComposer";
+import { WebComposer, type WebSubmission } from "./WebComposer";
 import { WebDshToolsPanel } from "./WebDshToolsPanel";
-import { chatMessagesToUiMessages, createProject, createSession, deleteProject, fetchMessagePage, fetchModels, fetchState, getWebAuthHeaders, respondToUi, setRuntimeModel, setRuntimeThinking, updateSessionRecord } from "./webApi";
+import { chatMessagesToUiMessages, createProject, createSession, deleteProject, fetchMessagePage, fetchModels, fetchState, respondToUi, setRuntimeModel, setRuntimeThinking, updateSessionRecord } from "./webApi";
+import { apiFetch, watchWebAuth } from "./webAuth";
+import { trackWebViewport } from "./webViewport";
 import type { AgentUiResponse } from "../../../shared/types";
 import type { WebProject, WebState } from "./webTypes";
 
@@ -42,6 +45,7 @@ export function WebChatApp() {
 	const [activeSessionId, setActiveSessionId] = useState<string>("");
 	const [creatingProjectId, setCreatingProjectId] = useState<string>("");
 	const [connected, setConnected] = useState(false);
+	const [unauthorized, setUnauthorized] = useState(false);
 	const [loadingMore, setLoadingMore] = useState(false);
 	const [models, setModels] = useState<AvailableModel[]>([]);
 	const [modelsRefreshing, setModelsRefreshing] = useState(false);
@@ -62,7 +66,12 @@ export function WebChatApp() {
 	const [pendingThinkingLevel, setPendingThinkingLevel] = useState<string | null>(null);
 	// 手机端默认把聊天作为主画面，项目树通过抽屉按需打开，避免列表占满首屏。
 	const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-	const [uiResponding, setUiResponding] = useState(false);
+	const [answering, setAnswering] = useState<ReadonlySet<string>>(() => new Set());
+	const inflightAnswers = useRef(new Set<string>());
+	const pendingQuestion = state.pendingUiRequests?.find((item) => item.sessionId === activeSessionId);
+	const questionId = questionKey(pendingQuestion);
+	const currentQuestion = useRef(questionId);
+	currentQuestion.current = questionId;
 	// S6.3：DSH 工具面板（goals/subagents/skills）开关
 	const [dshToolsOpen, setDshToolsOpen] = useState(false);
 
@@ -72,20 +81,76 @@ export function WebChatApp() {
 	const historyMetaRef = useRef<Record<string, HistoryMeta>>({});
 	const activeSessionIdRef = useRef<string>("");
 	// 首页直发暂存：新建会话后等 useChat 实例切换完成，再投递首条消息
-	const pendingSendRef = useRef<{ sessionId: string; text: string } | null>(null);
+	const streamingSession = useRef("");
+	const historyEpoch = useRef(0);
+	const stateEpoch = useRef(0);
+	const pendingSendRef = useRef<{ sessionId: string; submission: WebSubmission } | null>(null);
+	const awaitingAcceptance = useRef<(WebSubmission & { id: string; sessionId: string }) | null>(null);
 
 	// useChat：sessionId 作为 chat id；切会话时 id 变化重建 Chat 实例
-	const { messages, sendMessage, status, stop, setMessages, error } = useChat({
+	const { messages, sendMessage, status, stop, setMessages, error, clearError } = useChat({
 		id: activeSessionId,
 		transport: new DefaultChatTransport({
 			api: "/api/chat",
-			headers: getWebAuthHeaders(),
+			prepareSendMessagesRequest: prepareWebTurn,
+			fetch: async (input, init) => {
+				const submission = awaitingAcceptance.current;
+				try {
+					const response = await apiFetch(input, init);
+					if (submission && submission === awaitingAcceptance.current) {
+						if (response.ok) submission.onAccepted();
+						else {
+							// A refused message is still a draft. Drop only its optimistic bubble, even if text repeats.
+							const { id, sessionId } = submission;
+							const remove = (items: UIMessage[]) => items.filter((message) => message.id !== id);
+							const cached = messagesBySessionRef.current[sessionId];
+							if (cached) messagesBySessionRef.current[sessionId] = remove(cached);
+							if (activeSessionIdRef.current === sessionId) setMessages(remove);
+						}
+					}
+					return response;
+				} finally {
+					if (submission === awaitingAcceptance.current) awaitingAcceptance.current = null;
+				}
+			},
 		}),
 	});
 
 	const streaming = status === "submitted" || status === "streaming";
 
+	function submitMessage(submission: WebSubmission) {
+		historyEpoch.current++;
+		setLoadingMore(false);
+		const id = generateId();
+		awaitingAcceptance.current = { ...submission, id, sessionId: activeSessionId };
+		void sendMessage({ id, role: "user", parts: [{ type: "text", text: submission.text }] });
+	}
+
 	activeSessionIdRef.current = activeSessionId;
+
+	useEffect(trackWebViewport, []);
+	useEffect(() => watchWebAuth(setUnauthorized), []);
+	useEffect(() => {
+		if (unauthorized && error) clearError();
+	}, [unauthorized, error, clearError]);
+	useEffect(() => {
+		if (!unauthorized) return;
+		setConnected(false);
+		setMobileSidebarOpen(false);
+		setCommandError(null);
+		pendingSendRef.current = null;
+		awaitingAcceptance.current = null;
+		streamingSession.current = "";
+		stateEpoch.current++;
+		// 重新扫码后以服务端历史替换本地乐观显示但未被接收的消息。
+		loadedSessionsRef.current.clear();
+		messagesBySessionRef.current = {};
+		historyMetaRef.current = {};
+		setDshToolsOpen(false);
+		setMessages([]);
+		setModels([]);
+		setState({ projects: [], sessions: [], runtimes: [] });
+	}, [unauthorized]);
 
 	const runtimeFor = (sessionId: string) => state.runtimes.find((runtime) => runtime.sessionId === sessionId);
 	const activeSession = state.sessions.find((session) => session.id === activeSessionId);
@@ -93,13 +158,17 @@ export function WebChatApp() {
 
 	// 切换会话：优先从缓存恢复；未加载过则拉取历史页注入
 	useEffect(() => {
-		if (!activeSessionId) return;
+		const epoch = ++historyEpoch.current;
+		setLoadingMore(false);
+		visitHistory(activeSessionId, loadedSessionsRef.current, messagesBySessionRef.current, historyMetaRef.current);
+		if (unauthorized || !activeSessionId) return;
 		if (loadedSessionsRef.current.has(activeSessionId)) {
 			setMessages(messagesBySessionRef.current[activeSessionId] ?? []);
 			return;
 		}
 		void fetchMessagePage(activeSessionId)
 			.then((page) => {
+				if (epoch !== historyEpoch.current || activeSessionIdRef.current !== activeSessionId) return;
 				const history = chatMessagesToUiMessages(page.messages);
 				messagesBySessionRef.current[activeSessionId] = history;
 				historyMetaRef.current[activeSessionId] = {
@@ -115,15 +184,22 @@ export function WebChatApp() {
 			.catch(() => {
 				// 历史加载失败：保留空时间线，不阻塞流式
 			});
-	}, [activeSessionId, setMessages]);
+		return () => { historyEpoch.current++; };
+	}, [activeSessionId, setMessages, unauthorized]);
 
-	// 流式期间同步缓存：仅 streaming 时回写（空闲时 setMessages 来自历史恢复/分页，
-	// 对应逻辑已各自写缓存；这里若无条件覆盖会把刚恢复的历史再次清空）
+	// 切走时废弃未完成的局部流，返回时重新向桌面加载。流结束还需写入最后一次渲染。
 	useEffect(() => {
-		if (!activeSessionId || !streaming) return;
+		const previous = streamingSession.current;
+		streamingSession.current = streaming && !unauthorized ? activeSessionId : "";
+		if (previous && previous !== activeSessionId) {
+			loadedSessionsRef.current.delete(previous);
+			delete messagesBySessionRef.current[previous];
+			delete historyMetaRef.current[previous];
+		}
+		if (unauthorized || !activeSessionId || (!streaming && previous !== activeSessionId)) return;
 		messagesBySessionRef.current[activeSessionId] = messages;
 		loadedSessionsRef.current.add(activeSessionId);
-	}, [messages, activeSessionId, streaming]);
+	}, [messages, activeSessionId, streaming, unauthorized]);
 
 	// 首页直发：useChat 随 activeSessionId 切换在渲染期重建实例（@ai-sdk/react 在 render 中
 	// 直接替换 chatRef.current），因此本 effect 里拿到的 sendMessage 已属于新会话；
@@ -133,23 +209,28 @@ export function WebChatApp() {
 		if (!pending || pending.sessionId !== activeSessionId) return;
 		if (streaming) return; // 新实例就绪（空闲）后才投递
 		pendingSendRef.current = null;
-		void sendMessage({ text: pending.text });
+		submitMessage(pending.submission);
 	}, [activeSessionId, streaming, sendMessage]);
 
 	// 模型列表是全局 pi 配置，草稿会话也需要先选模型再发送第一条消息。
 	useEffect(() => {
+		if (unauthorized) return;
+		let disposed = false;
 		void fetchModels()
-			.then(setModels)
-			.catch(() => setModels([]));
-	}, []);
+			.then((items) => { if (!disposed) setModels(items); })
+			.catch(() => { if (!disposed) setModels([]); });
+		return () => { disposed = true; };
+	}, [unauthorized]);
 
 	// 低频轮询项目/会话/运行态（3s；useChat 负责消息流，不参与轮询）
 	useEffect(() => {
+		if (unauthorized) return;
 		let disposed = false;
 		const refresh = async () => {
+			const epoch = stateEpoch.current;
 			try {
 				const next = await fetchState();
-				if (disposed) return;
+				if (disposed || epoch !== stateEpoch.current) return;
 				setState(next);
 				setConnected(true);
 				// 初始页面保持空会话，让用户明确选择项目/会话；外部删除当前会话时也回到空状态。
@@ -157,31 +238,29 @@ export function WebChatApp() {
 					setActiveSessionId("");
 				}
 			} catch {
-				if (!disposed) setConnected(false);
+				if (!disposed && epoch === stateEpoch.current) setConnected(false);
 			}
 		};
-		void refresh();
-		// 流式时 1s 一轮：ask 确认不能等 3s 才出现在手机上。
-		const timer = setInterval(refresh, streaming ? 1000 : 3000);
+		const cancel = pollVisible(refresh, streaming ? 1000 : 3000);
 		return () => {
 			disposed = true;
-			clearInterval(timer);
+			cancel();
 		};
-	}, [streaming]);
+	}, [streaming, unauthorized]);
 
-	const handleSend = (text: string) => {
-		if (!text.trim()) return;
+	const handleSend = (submission: WebSubmission) => {
+		if (unauthorized) return;
 		if (!activeSessionId) {
 			// 首页直发：无会话时自动新建会话（携带已选模型/思考级别）再投递首条消息
-			void sendFromHome(text);
+			void sendFromHome(submission);
 			return;
 		}
-		void sendMessage({ text });
+		submitMessage(submission);
 	};
 
 	// 首页直发流程：优先内置 chat 项目（未配置项目时的兜底），否则取第一个项目；
 	// 创建期间复用 creatingProjectId 短暂禁用输入，防止重复提交。
-	const sendFromHome = async (text: string) => {
+	const sendFromHome = async (submission: WebSubmission) => {
 		const project = state.projects.find((candidate) => candidate.kind === "chat") ?? state.projects[0];
 		if (!project) {
 			setCommandError(t("web.sendNoProject"));
@@ -198,7 +277,7 @@ export function WebChatApp() {
 			setActiveSessionId(id);
 			setMobileSidebarOpen(false);
 			// 会话 id 变化后 useChat 重建实例；等新实例就绪再投递（见上方 effect）
-			pendingSendRef.current = { sessionId: id, text };
+			pendingSendRef.current = { sessionId: id, submission };
 			await refreshNow();
 		} catch (error) {
 			setCommandError(error instanceof Error ? error.message : String(error));
@@ -336,18 +415,23 @@ export function WebChatApp() {
 	};
 
 	const refreshNow = async () => {
+		const epoch = ++stateEpoch.current;
 		try {
-			setState(await fetchState());
+			const next = await fetchState();
+			if (stateEpoch.current !== epoch) return;
+			stateEpoch.current++;
+			setState(next);
 			setConnected(true);
 		} catch {
-			setConnected(false);
+			if (stateEpoch.current === epoch) setConnected(false);
 		}
 	};
 
 	const handleRespondUi = async (response: AgentUiResponse) => {
-		const request = (state.pendingUiRequests ?? []).find((item) => item.sessionId === activeSessionId);
-		if (!request || uiResponding) return;
-		setUiResponding(true);
+		const request = pendingQuestion;
+		if (!request || currentQuestion.current !== questionId || inflightAnswers.current.has(questionId)) return;
+		inflightAnswers.current.add(questionId);
+		setAnswering(new Set(inflightAnswers.current));
 		setCommandError(null);
 		try {
 			await respondToUi({
@@ -357,11 +441,12 @@ export function WebChatApp() {
 				runtimeGeneration: request.runtimeGeneration,
 				response,
 			});
-			await refreshNow();
+			if (currentQuestion.current === questionId) await refreshNow();
 		} catch (error) {
-			setCommandError(error instanceof Error ? error.message : String(error));
+			if (currentQuestion.current === questionId) setCommandError(error instanceof Error ? error.message : String(error));
 		} finally {
-			setUiResponding(false);
+			inflightAnswers.current.delete(questionId);
+			setAnswering(new Set(inflightAnswers.current));
 		}
 	};
 
@@ -369,9 +454,11 @@ export function WebChatApp() {
 		if (!activeSessionId || streaming || loadingMore) return;
 		const meta = historyMetaRef.current[activeSessionId];
 		if (!meta || meta.nextBefore == null) return;
+		const epoch = historyEpoch.current;
 		setLoadingMore(true);
 		try {
 			const page = await fetchMessagePage(activeSessionId, meta.nextBefore);
+			if (epoch !== historyEpoch.current || activeSessionIdRef.current !== activeSessionId || historyMetaRef.current[activeSessionId] !== meta) return;
 			// 前插更早的消息：更新缓存与游标后，把「旧页 + 当前全部消息」重新注入
 			historyMetaRef.current[activeSessionId] = {
 				total: page.total,
@@ -384,7 +471,7 @@ export function WebChatApp() {
 		} catch {
 			// 分页失败保持现状
 		} finally {
-			setLoadingMore(false);
+			if (epoch === historyEpoch.current) setLoadingMore(false);
 		}
 	};
 
@@ -404,7 +491,7 @@ export function WebChatApp() {
 
 	return (
 		<div className="app web-app wechat-shell flex h-screen w-full min-w-0 overflow-hidden bg-background text-foreground">
-			<WebSidebar
+			{!unauthorized && <WebSidebar
 				state={state}
 				activeSessionId={activeSessionId}
 				creatingProjectId={creatingProjectId}
@@ -418,9 +505,9 @@ export function WebChatApp() {
 				onCreateSession={(projectId) => void handleCreateSession(projectId)}
 				onCreateProject={handleCreateProject}
 				onDeleteProject={handleDeleteProject}
-			/>
+			/>}
 			<main className="chat-pane flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-				<WebHeader
+				{unauthorized ? <header className="px-5 py-4 text-center font-medium">派天启 · Web</header> : <WebHeader
 					title={activeSession?.title || t("web.chooseSession")}
 					status={headerStatus}
 					onOpenSidebar={() => setMobileSidebarOpen(true)}
@@ -433,8 +520,8 @@ export function WebChatApp() {
 					onModelChange={(model) => void handleModelChange(model)}
 					onThinkingChange={(level) => void handleThinkingChange(level)}
 					onOpenDshTools={() => setDshToolsOpen(true)}
-				/>
-				<WebTimeline
+				/>}
+				{!unauthorized && <WebTimeline
 					messages={messages}
 					hasActiveSession={Boolean(activeSession)}
 					hasMoreHistory={hasMoreHistory}
@@ -442,15 +529,16 @@ export function WebChatApp() {
 					loadingMore={loadingMore}
 					streaming={streaming}
 					error={error?.message ?? commandError}
-					pendingUiRequest={(state.pendingUiRequests ?? []).find((item) => item.sessionId === activeSessionId)}
-					uiResponding={uiResponding}
+					pendingUiRequest={pendingQuestion}
+					uiResponding={answering.has(questionId)}
 					onRespondUi={(response) => void handleRespondUi(response)}
 					onLoadMore={() => void handleLoadMore()}
-				/>
-				<WebComposer disabled={Boolean(creatingProjectId)} streaming={streaming} onSend={handleSend} onStop={() => stop()} />
+				/>}
+				{unauthorized && <div className="web-reconnect" role="alert">{t("web.reconnectScan")}</div>}
+				<WebComposer disabled={Boolean(creatingProjectId)} unauthorized={unauthorized} streaming={!unauthorized && streaming} onSend={handleSend} onStop={() => stop()} />
 			</main>
 			{/* S6.3：DSH 工具面板（仅 dsh 会话头部按钮触发） */}
-			{dshToolsOpen && activeSessionId && <WebDshToolsPanel sessionId={activeSessionId} onClose={() => setDshToolsOpen(false)} />}
+			{!unauthorized && dshToolsOpen && activeSessionId && <WebDshToolsPanel sessionId={activeSessionId} onClose={() => setDshToolsOpen(false)} />}
 		</div>
 	);
 }

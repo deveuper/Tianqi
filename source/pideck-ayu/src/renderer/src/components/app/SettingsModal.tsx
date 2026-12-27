@@ -142,7 +142,7 @@ type SettingsModalProps = {
 	onToggleDevTools: () => void;
 	onRestartApp: () => void;
 	onClearCheckFlag?: () => void;
-	onOpenWebService: (port: string) => void;
+	onOpenWebService: (url: string) => void;
 	onClose: () => void;
 	onChange: (patch: Partial<AppSettings>) => Promise<boolean>;
 	/** 当前项目身份：项目资源操作只使用主进程登记的 id。 */
@@ -801,6 +801,15 @@ function SettingsModalContent(props: SettingsModalProps) {
 											onCheckPi={props.onCheckPi}
 											onEnsureWslSettingsSaved={commitWslDraftFields}
 											piUpdateChecking={props.piUpdateChecking}
+											onRegistryChange={async (pluginRegistry) => {
+												const ok = await props.onChange({ pluginRegistry }).catch(() => false);
+												if (ok) {
+													baseSnapshotRef.current = { ...baseSnapshotRef.current, pluginRegistry };
+													setBaselineToken((v) => v + 1);
+													updateDraft({ pluginRegistry });
+												}
+												return ok;
+											}}
 											onCheckPiUpdate={props.onCheckPiUpdate}
 											piUpdating={props.piUpdating}
 											onUpdatePi={props.onUpdatePi}
@@ -848,7 +857,7 @@ function SettingsModalContent(props: SettingsModalProps) {
 							{activeTab === "web" && (
 								<TabsContent value="web" className="settings-panel min-w-0">
 									<Suspense fallback={<SettingsTabLoading />}>
-										<WebTab draft={draftSettings} updateDraft={updateDraft} webServiceChanging={props.webServiceChanging} onOpenWebService={props.onOpenWebService} onRestartWebService={props.onRestartWebService} resetKey={webTabResetKey} />
+										<WebTab saved={props.settings} draft={draftSettings} updateDraft={updateDraft} webServiceChanging={props.webServiceChanging} onOpenWebService={props.onOpenWebService} onRestartWebService={props.onRestartWebService} resetKey={webTabResetKey} />
 									</Suspense>
 								</TabsContent>
 							)}

@@ -4,6 +4,15 @@ import type { WebNetworkAddress } from "../../shared/types";
 
 type NetworkInterfaceMap = Record<string, NetworkInterfaceInfo[] | undefined>;
 
+export function isWebLoopback(host: string): boolean {
+	return host === "127.0.0.1" || host === "localhost" || host === "::1";
+}
+
+/** Enforce the same interface allowlist for saved settings, direct IPC calls and restarts. */
+export function canListenOnWebHost(host: string, interfaces?: NetworkInterfaceMap): boolean {
+	return isWebLoopback(host) || listWebNetworkAddresses(interfaces).some((entry) => entry.isPrivate && entry.address === host);
+}
+
 function isPrivateIpv4(address: string): boolean {
 	const parts = address.split(".").map(Number);
 	if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {

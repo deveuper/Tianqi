@@ -5,9 +5,16 @@ import { t } from "../../../i18n";
 import { Button } from "../../ui-shadcn/button";
 import { SettingsSection } from "./SettingsStorageTab";
 import type { ResourceUpdateBranch } from "./resourceUpdateQueue";
-import { checkResourceUpdatesAtom, clearResourceUpdateQueueAtom, pauseResourceUpdateQueueAtom, resourceUpdateBlockedAtom, resourceUpdateStateAtom, runResourceUpdateQueueAtom } from "./resourceUpdateState";
+import { checkResourceUpdatesAtom, clearResourceUpdateQueueAtom, pauseResourceUpdateQueueAtom, resourceUpdateBlockedAtom, resourceUpdateStateAtom, runResourceUpdateQueueAtom, switchResourceRegistryAtom } from "./resourceUpdateState";
 
-export function ResourceUpdatesPanel({ managed }: { managed: boolean }) {
+type Registry = "npm" | "npmmirror";
+
+export function ResourceUpdatesPanel({ managed, registry, onRegistryChange }: {
+	managed: boolean;
+	registry: Registry;
+	onRegistryChange: (registry: Registry) => Promise<boolean>;
+}) {
+	const switchRegistry = useSetAtom(switchResourceRegistryAtom);
 	const state = useAtomValue(resourceUpdateStateAtom);
 	const blocked = useAtomValue(resourceUpdateBlockedAtom);
 	const check = useSetAtom(checkResourceUpdatesAtom);
@@ -30,6 +37,22 @@ export function ResourceUpdatesPanel({ managed }: { managed: boolean }) {
 
 	return (
 		<SettingsSection title={t("settings.resourceUpdates.title")} description={t("settings.resourceUpdates.description")}>
+			<div className="mb-3 flex flex-wrap items-center gap-2 text-caption">
+				<label className="flex items-center gap-2">
+					{t("settings.resourceUpdates.registry")}
+					<select className="h-8 rounded-md border border-border bg-background px-2" data-testid="plugin-registry"
+						disabled={!idle || blocked} value={registry} onChange={(event) => {
+							const value = event.target.value === "npmmirror" ? "npmmirror" : "npm";
+							if (value === registry) return;
+							setSelection([]);
+							void switchRegistry(desktopApi, managed, () => onRegistryChange(value));
+						}}>
+						<option value="npm">{t("settings.resourceUpdates.official")}</option>
+						<option value="npmmirror">{t("settings.resourceUpdates.mirror")}</option>
+					</select>
+				</label>
+				<span className="min-w-48 flex-1 text-muted-foreground">{t("settings.resourceUpdates.registryHint")}</span>
+			</div>
 			<div className="mb-3 flex flex-wrap items-center gap-2" data-testid="resource-updates-controls">
 				<label className="flex items-center gap-2 text-caption">
 					{t("settings.resourceUpdates.branch")}
@@ -49,7 +72,7 @@ export function ResourceUpdatesPanel({ managed }: { managed: boolean }) {
 							<Button size="sm" disabled={blocked || !idle || !available.length} onClick={() => void run(desktopApi, available.map((row) => row.id))}>{t("settings.resourceUpdates.all")}</Button>
 						</>}
 			</div>
-			{blocked && !state.running && <p className="text-caption text-muted-foreground">{t("settings.resourceUpdates.busy")}</p>}
+			{blocked && !state.running && !state.checking && <p className="text-caption text-muted-foreground">{t("settings.resourceUpdates.busy")}</p>}
 			{state.failed && <p role="alert" className="text-caption text-destructive">{t("settings.resourceUpdates.error")}</p>}
 			{state.rows.length > 0 && <ul className="max-h-96 overflow-y-auto divide-y divide-border rounded-lg border border-border" aria-label={t("settings.resourceUpdates.title")}>
 				{state.rows.map((row) => {

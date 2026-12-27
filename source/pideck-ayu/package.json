@@ -1,6 +1,6 @@
 {
   "name": "tianqi-desktop",
-  "version": "1.0.35",
+  "version": "1.0.39",
   "dshRuntimeVersion": "0.1.5-rc.1",
   "packageManager": "npm@11.6.2",
   "engines": {

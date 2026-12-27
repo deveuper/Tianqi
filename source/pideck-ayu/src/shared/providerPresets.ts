@@ -104,6 +104,16 @@ export interface ProviderPreset {
  * Presets are opt-in form defaults only: no keys, model catalog, capacity guesses or tracking links.
  * Unknown/model-specific reasoning flags remain absent so Pi's actual model catalog owns them.
  */
+export const MAGPIE_URL = "http://127.0.0.1:3425/v1";
+// Per Magpie's local gateway protocol, this is a public client name, not a credential.
+export const MAGPIE_CLIENT = "magpie-tianqi";
+
+export function presetGatewayKey(current: string, previous: string, next: string): string {
+	if (next === MAGPIE_URL && previous !== next) return MAGPIE_CLIENT;
+	if (previous === MAGPIE_URL && previous !== next) return "";
+	return current;
+}
+
 export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
 	{
 		id: "openai",
@@ -243,10 +253,24 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
 		baseUrl: "https://api.xiaomimimo.com/v1",
 		api: "openai-completions",
 		icon: "xiaomimimo",
-		docsUrl: "https://platform.xiaomimimo.com/docs/en-US/usage-guide/passing-back-reasoning_content",
-		apiKeyUrl: "https://platform.xiaomimimo.com/#/console/api-keys",
-		compat: { thinkingFormat: "deepseek" },
+		docsUrl: "https://mimo.mi.com/platform/docs/en-US/api/chat/openai-api",
+		apiKeyUrl: "https://platform.xiaomimimo.com/console/api-keys",
 	},
+	// Apply MiMo Chat defaults to the effective endpoint at probe/save time. A preset
+	// can be edited into a relay or Responses connection before the first save.
+	...(["cn", "sgp", "ams"] as const).map(
+		(region): ProviderPreset => ({
+			id: region === "cn" ? "cc-token-plan-cn-xiaomimimo-com-openai-completions" : `xiaomi-mimo-token-plan-${region}`,
+			name: `小米 MiMo Token Plan（${{ cn: "中国", sgp: "新加坡", ams: "欧洲" }[region]} · ${region.toUpperCase()}）`,
+			group: "official",
+			baseUrl: `https://token-plan-${region}.xiaomimimo.com/v1`,
+			api: "openai-completions",
+			icon: "xiaomimimo",
+			iconColor: "#000000",
+			docsUrl: "https://github.com/XiaomiMiMo/awesome-mimo-agent/blob/main/docs/pi_mono.md",
+			apiKeyUrl: "https://platform.xiaomimimo.com/console/plan-manage",
+		}),
+	),
 	{
 		id: "xiaomi-mimo-responses",
 		name: "小米 MiMo（Responses）",
@@ -255,7 +279,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
 		api: "openai-responses",
 		icon: "xiaomimimo",
 		docsUrl: "https://platform.xiaomimimo.com/docs/en-US/news/v2.5-tts-release",
-		apiKeyUrl: "https://platform.xiaomimimo.com/#/console/api-keys",
+		apiKeyUrl: "https://platform.xiaomimimo.com/console/api-keys",
 	},
 	{
 		id: "volcengine-agent-plan",
@@ -295,6 +319,15 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
 		icon: "opencode",
 		docsUrl: "https://dev.opencode.ai/docs/go/",
 		apiKeyUrl: "https://opencode.ai/go",
+	},
+	{
+		id: "magpie",
+		name: "Magpie",
+		group: "local",
+		baseUrl: MAGPIE_URL,
+		api: "openai-completions",
+		icon: "server",
+		docsUrl: "https://github.com/yetone/magpie/blob/main/docs/integrating.md",
 	},
 	{
 		id: "openrouter",

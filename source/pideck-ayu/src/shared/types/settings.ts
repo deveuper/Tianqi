@@ -79,6 +79,8 @@ export type AppSettings = {
 	/** Desktop chrome only; hidden tabs retain the current conversation title. */
 	sessionTabsVisible?: boolean;
 	computerPluginAutoUpdate?: boolean;
+	/** Registry for npm-based Pi extensions only. */
+	pluginRegistry?: "npm" | "npmmirror";
 	/** Opt-in local automation; the default is off and read-only when enabled. */
 	desktopMcpEnabled?: boolean;
 	desktopMcpAllowWrites?: boolean;

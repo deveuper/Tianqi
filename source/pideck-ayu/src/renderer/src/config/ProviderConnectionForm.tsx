@@ -12,6 +12,7 @@ import type { ConfigProxyMode } from "../../../shared/types/fetchedModel";
 import { displayModelApiKey, isLocalModelEndpoint } from "../../../shared/localModelProviders";
 import { resolveProviderApiKeyUrl } from "../../../shared/providerPresets";
 import { normalizeProviderApiKeyUrl } from "../../../shared/providerApiKeyUrl";
+import { isOfficialMiMoChatEndpoint } from "../utils/modelSpecAutoFill";
 
 export type ProviderTestResult = {
 	success: boolean;
@@ -352,7 +353,7 @@ export function ProviderConnectionForm(props: {
 						<div className="config-compat-item">
 							<Label className="config-checkbox-label">
 								<Checkbox
-									checked={props.compat.requiresReasoningContentOnAssistantMessages === true}
+									checked={props.compat.requiresReasoningContentOnAssistantMessages ?? isOfficialMiMoChatEndpoint(props)}
 									onCheckedChange={(checked) =>
 										props.onChangeCompat({
 											// 展开保留未知 compat 子键（如手写的 openRouterRouting），只覆盖面板拥有的三项

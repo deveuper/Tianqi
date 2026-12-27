@@ -131,7 +131,10 @@ export class SessionSummaryCache<V> {
 
 	private markDirty(): void {
 		this.dirty = true;
-		if (this.saveTimer) clearTimeout(this.saveTimer);
+		if (this.saveTimer) {
+			this.saveTimer.refresh();
+			return;
+		}
 		this.saveTimer = setTimeout(() => {
 			this.saveTimer = null;
 			void this.saveToDisk();
@@ -155,12 +158,11 @@ export class SessionSummaryCache<V> {
 	}
 
 	private async saveToDisk(): Promise<void> {
+		// 多个 flush 同时等候时，后醒来的调用仍须等待新一轮写盘。
+		while (this.saving) await this.saving;
 		if (!this.dirty) return;
-		// 串行化写盘，避免并发 rename 踩踏
-		if (this.saving) {
-			await this.saving;
-			if (!this.dirty) return;
-		}
+		// 仅消费当前快照。异步写入期间的 set/prune 会独立标记下一轮。
+		this.dirty = false;
 		this.saving = this.writeAtomic().finally(() => {
 			this.saving = null;
 		});
@@ -183,8 +185,8 @@ export class SessionSummaryCache<V> {
 			await writeFile(tmpPath, JSON.stringify(payload), "utf8");
 			// 杀软扫描可能瞬时锁住刚写出的 tmp，rename 走退避重试；仍失败保留 dirty 下次再写
 			await renameWithRetry(tmpPath, this.filePath);
-			this.dirty = false;
 		} catch {
+			this.dirty = true;
 			// 写盘失败保留 dirty，下次 set/flush 再试
 		}
 	}

@@ -1,6 +1,8 @@
 import { useSetAtom } from "jotai";
-import { MessageSquareText } from "lucide-react";
-import { t } from "../../i18n";
+import { useState } from "react";
+import { MessageSquareText, WandSparkles, Undo2 } from "lucide-react";
+import { applyNote, assistKinds, assistText, canAssist, currentNote, detectProfile, families, preferenceKey, prompts, readAssistPreference, type Family } from "./promptAssist";
+import { getI18nLocale, t } from "../../i18n";
 import { formatAccelerator, toAriaKeyShortcuts } from "../../../../shared/shortcuts";
 import { openSettingsAtom } from "../../atoms";
 import { useQuickMessages } from "../../hooks/useQuickMessages";
@@ -28,6 +30,9 @@ import { QuickMessagePicker } from "./QuickMessagePicker";
 export function QuickMessageMenu(props: {
 	/** 本栏会话 id：快捷键广播按聚焦栏去重时需要它。 */
 	sessionId: string;
+	modelId?: string;
+	draft: string;
+	onAssist: (transform: (draft: string) => string) => void;
 	/** Agent 启动中：整个入口禁用（与底栏其它按钮一致）。 */
 	disabled?: boolean;
 	/** 直发不可用（DSH 模型不可路由 / 生图进行中）：仍可插入草稿，只是不给直发。 */
@@ -47,12 +52,44 @@ export function QuickMessageMenu(props: {
 	const shortcutAria = bindings ? toAriaKeyShortcuts(bindings.openQuickMessages, platform) : undefined;
 	const triggerTitle = shortcutKbd ? `${t("app.quickMessagesTitle")} (${shortcutKbd})` : t("app.quickMessagesTitle");
 
+	const [panel, setPanel] = useState(false);
+	const [choice, setChoice] = useState(() => {
+		try { return readAssistPreference(localStorage.getItem(preferenceKey)); }
+		catch { return readAssistPreference(null); }
+	});
+	const lang = getI18nLocale() === "zh-CN" ? 0 : 1;
+	const zh = lang === 0;
+	const profile = choice.family === "Auto" ? detectProfile(props.modelId) : choice.family;
+	const profileLabel = profile === "General" && zh ? "通用" : profile;
+	const note = assistText(choice.kind, profile, lang);
+	const active = currentNote(props.draft);
+	const allowed = !props.disabled && canAssist(props.draft);
+	const action = active === note ? (zh ? "移除提示" : "Remove brief") : active ? (zh ? "替换提示" : "Replace brief") : (zh ? "一键插入" : "Insert brief");
+	const hint = zh ? "命令模式下不可插入提示" : "Unavailable for commands";
+	const label = zh ? "破甲助手" : "Prompt assist";
+	const toggle = () => {
+		if (!allowed) return;
+		if (open) setOpen(false);
+		setPanel(false);
+		props.onAssist((draft) => applyNote(draft, note, active === note));
+	};
+	const select = (next: typeof choice) => {
+		setChoice(next);
+		try { localStorage.setItem(preferenceKey, JSON.stringify(next)); } catch { /* Per-session only. */ }
+	};
+	const title = allowed ? `${label} · ${action} · ${profileLabel} / ${prompts[choice.kind][0][lang]}` : hint;
 	return (
+		<>
+		<Button type="button" variant="ghost" size="icon" className="composer-bar-btn icon size-7 rounded-md text-foreground hover:bg-muted/60 aria-pressed:bg-muted" data-testid="assist-toggle"
+			aria-pressed={active === note} disabled={!allowed} title={title} aria-label={title}
+			onClick={toggle} onContextMenu={(event) => { event.preventDefault(); setPanel(true); setOpen(true); }}>
+			{active === note ? <Undo2 size={15} /> : <WandSparkles size={15} />}
+		</Button>
 		<Popover
 			open={open}
 			// setOpen（hook 内的单一写入口）会负责「打开时重读文件」；Radix 的 Esc / 点外部
 			// 收起也走这里，所以收起不需要额外处理。
-			onOpenChange={setOpen}
+			onOpenChange={(next) => { setPanel(false); setOpen(next); }}
 		>
 			<PopoverTrigger asChild>
 				<Button variant="ghost" size="icon" className="composer-bar-btn icon size-7 rounded-md text-foreground hover:bg-muted/60" aria-label={t("app.quickMessagesTitle")} aria-keyshortcuts={shortcutAria} title={triggerTitle} disabled={props.disabled}>
@@ -63,8 +100,26 @@ export function QuickMessageMenu(props: {
 			 * 宽度按内容给足（长条目截断而不是撑破），并留出兜底：窄窗口下最多占到视口宽减两指。
 			 * 打开后焦点落在搜索框里（Radix 聚焦首个可聚焦元素），插入完再由 controller 交回输入框。
 			 */}
-			<PopoverContent side="top" align="start" sideOffset={6} className="w-[26rem] max-w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0">
-				<QuickMessagePicker
+			<PopoverContent side="top" align="start" sideOffset={6} className="w-[26rem] max-w-[calc(100vw-2rem)] max-h-[var(--radix-popover-content-available-height)] gap-0 overflow-hidden p-0">
+				<nav className="flex shrink-0 gap-1 border-b border-border/60 p-1.5">
+					<Button type="button" size="sm" variant={!panel ? "secondary" : "ghost"} aria-pressed={!panel} onClick={() => setPanel(false)}>{t("app.quickMessagesTitle")}</Button>
+					<Button type="button" size="sm" variant={panel ? "secondary" : "ghost"} aria-pressed={panel} data-testid="assist-tab" onClick={() => setPanel(true)}><WandSparkles size={14} />{label}</Button>
+				</nav>
+				{panel ? <section data-testid="assist-panel" className="grid min-h-0 gap-3 overflow-y-auto p-3 text-sm">
+					<label className="flex min-w-0 items-center justify-between gap-3">
+						<span>{zh ? "适配模型" : "Model profile"}</span>
+						<select className="h-8 rounded-md border bg-background px-2 text-foreground" value={choice.family}
+							onChange={(event) => select({ ...choice, family: event.target.value as Family })}>
+							{families.map((item) => <option key={item} value={item}>{item === "Auto" ? (zh ? "自动" : "Auto") + " · " + (choice.family === "Auto" ? profileLabel : detectProfile(props.modelId)) : zh && item === "General" ? "通用" : item}</option>)}
+						</select>
+					</label>
+					<div className="grid grid-cols-2 gap-1.5">
+						{assistKinds.map((kind) => <Button type="button" key={kind} size="sm" aria-pressed={kind === choice.kind} variant={kind === choice.kind ? "default" : "outline"} onClick={() => select({ ...choice, kind })}>{prompts[kind][0][lang]}</Button>)}
+					</div>
+					<p className="rounded-lg bg-muted/60 p-3 text-xs leading-relaxed" aria-live="polite">{note}</p>
+					<p className="text-xs leading-relaxed text-muted-foreground">{!allowed ? hint : zh ? "用魔杖一键插入或移除。只记住选项，提示可在草稿中编辑，发送前请核对。不会切换模型或权限。" : "Use the wand to insert or remove. Only selections are saved. Edit the draft before sending. Your model and permissions stay unchanged."}</p>
+					<Button type="button" data-testid="assist-apply" size="sm" disabled={!allowed} onClick={toggle}>{action}</Button>
+				</section> : <QuickMessagePicker
 					items={items}
 					loading={loading}
 					error={error}
@@ -88,8 +143,9 @@ export function QuickMessageMenu(props: {
 						setOpen(false);
 						openSettings({ tab: "common", section: "common-quick-messages" });
 					}}
-				/>
+				/>}
 			</PopoverContent>
 		</Popover>
+		</>
 	);
 }

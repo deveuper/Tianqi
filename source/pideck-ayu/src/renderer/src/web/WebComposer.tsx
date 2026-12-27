@@ -4,21 +4,22 @@
  * 复用桌面 .composer / .composer-box 样式类 + shadcn Button：
  * - textarea 由 .composer textarea 统一样式（透明底、内边距、随内容撑高）
  * - Enter 发送、Shift/Ctrl+Enter 换行
- * - 无会话时禁用；流式期间提交按钮转为停止
+ * - 流式期间提交按钮转为停止；服务端接收消息后才清除对应草稿
  */
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui-shadcn/button";
 import { t } from "@/i18n";
 
-export function WebComposer(props: { disabled: boolean; streaming: boolean; onSend: (text: string) => void; onStop: () => void }) {
+export type WebSubmission = { text: string; onAccepted: () => void };
+
+export function WebComposer(props: { disabled: boolean; unauthorized: boolean; streaming: boolean; onSend: (submission: WebSubmission) => void; onStop: () => void }) {
 	const [draft, setDraft] = useState("");
-	const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+	const composing = useRef(false);
 
 	const submit = () => {
 		const text = draft.trim();
-		if (!text || props.disabled || props.streaming) return;
-		props.onSend(text);
-		setDraft("");
+		if (!text || props.disabled || props.unauthorized || props.streaming || composing.current) return;
+		props.onSend({ text, onAccepted: () => setDraft((current) => (current === draft ? "" : current)) });
 	};
 
 	return (
@@ -32,12 +33,15 @@ export function WebComposer(props: { disabled: boolean; streaming: boolean; onSe
 			<div className="composer-box relative flex min-h-[7rem] min-w-0 flex-col overflow-visible rounded-xl border border-border bg-card text-card-foreground shadow-sm transition-[border-color,box-shadow,background-color]">
 				<textarea
 					id="prompt"
-					ref={textareaRef}
 					value={draft}
 					onChange={(event) => setDraft(event.target.value)}
+					onCompositionStart={() => { composing.current = true; }}
+					onCompositionEnd={() => { composing.current = false; }}
 					placeholder={t("web.promptPlaceholder")}
 					disabled={props.disabled}
 					onKeyDown={(event) => {
+						// Safari 有时先触发 compositionend，再发 keyCode 229 的选词回车。
+						if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
 						if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
 							event.preventDefault();
 							submit();
@@ -52,7 +56,7 @@ export function WebComposer(props: { disabled: boolean; streaming: boolean; onSe
 							{t("app.stop")}
 						</Button>
 					) : (
-						<Button type="submit" size="sm" className="h-8 shrink-0" disabled={props.disabled || !draft.trim()}>
+						<Button type="submit" size="sm" className="h-8 shrink-0" disabled={props.disabled || props.unauthorized || !draft.trim()}>
 							{t("app.send")}
 						</Button>
 					)}

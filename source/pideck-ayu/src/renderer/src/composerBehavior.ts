@@ -55,13 +55,15 @@ export function prefixTaskCommand(draft: string, command: "goal" | "goal-direct"
 	return `/${command} ${objective}`;
 }
 
-export type BossComposerRoute = { target: string; from?: string };
+export type BossComposerRoute = { target: string; from?: string; instruction?: string };
 
 /** Replace only the routing part when the user switches recipients in the composer. */
 export function prefixBossHandoff(draft: string, route: BossComposerRoute): string {
 	const objective = draft.replace(/^\s*\/(?:boss\s+run\s+(?:codex|claude|dsh|zcode)(?:\/[a-z0-9_-]+)?(?:\s+--from\s+\S+)?|moa\s+--from-boss\s+\S+)(?=\s|$)\s*/, "");
 	const prefix = route.target === "moa" ? `/moa --from-boss ${route.from}` : `/boss run ${route.target}${route.from ? ` --from ${route.from}` : ""}`;
-	return `${prefix} ${objective}`;
+	const instruction = route.instruction?.trim();
+	const note = instruction && !objective.endsWith(instruction) ? (objective ? "\n\n" : "") + instruction : "";
+	return `${prefix} ${objective}${note}`;
 }
 
 /**

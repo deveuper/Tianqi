@@ -2574,11 +2574,7 @@ export class AgentManager {
 	 * V8 直接 abort 整个主进程（用户看到「大会话闪退」，连堆栈都记不下来）。
 	 */
 	private readonly cacheHitStatsReader: CacheHitStatsReader = createCacheHitStatsReader({
-		// scanJsonlLines 的 visitor 是 (line, context) 两参，读取器需要一个投影函数：
-		// 只额外传递 offset/byteLength/complete（增量续算靠它确定行边界）。
-		scanLines: async (filePath, visitor) => {
-			await scanJsonlLines(filePath, visitor);
-		},
+		scanLines: scanJsonlLines,
 		stat,
 	});
 
@@ -2596,7 +2592,7 @@ export class AgentManager {
 		const runtime = this.requireRuntime(agentId);
 		const assertCurrentRuntime = this.captureRuntimeGuard(agentId, runtime);
 		// 文件统计（读会话 + 逐行 parse）与两个 RPC 并行：总耗时 = max(RPC, 文件)，
-		// 且文件结果带 (size, mtimeMs) 缓存，会话未变化时零 IO 零 parse
+		// 且文件结果带 (size, mtimeMs) 缓存，会话未变化时只需 stat
 		const [stateResponse, statsResponse, fileHitStats, goal] = await Promise.all([
 			runtime.process.client.request({ type: "get_state" }, this.rpcTimeoutMs).catch(() => ({ data: undefined })),
 			runtime.process.client.request({ type: "get_session_stats" }).catch(() => ({ data: undefined })),

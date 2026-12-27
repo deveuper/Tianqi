@@ -68,7 +68,7 @@ export function FileDiffViewer(props: {
 	modifiedContent?: string;
 	/** 读取文件的 Git HEAD 原始内容，供差异模式左侧基准列使用。 */
 	readOriginalContent?: (path: string) => Promise<string>;
-	saveContent?: (path: string, content: string, scope?: ProjectFileAccessScope) => Promise<void>;
+	saveContent?: (path: string, content: string, scope?: ProjectFileAccessScope, saved?: string) => Promise<void>;
 	/** HTML 文件点击预览时，切换到内置浏览器面板预览。 */
 	onPreviewHtml?: (filePath: string) => void;
 	theme?: "light" | "dark";
@@ -266,7 +266,7 @@ export function FileDiffViewer(props: {
 			const writeContent = props.saveContent;
 			if (!draftKey || !writeContent || reloadPhase.current !== "idle") return;
 			setActionError(null);
-			drafts.edit(draftKey, diskContent, value, (latest) => writeContent(props.filePath, latest, props.fileAccessScope));
+			drafts.edit(draftKey, diskContent, value, (latest, saved) => writeContent(props.filePath, latest, props.fileAccessScope, saved));
 		},
 		[drafts, draftKey, diskContent, props.saveContent, props.filePath, props.fileAccessScope],
 	);
@@ -392,7 +392,7 @@ export function FileDiffViewer(props: {
 			{confirmReload && <ConfirmDialog title={t("editor.reloadConfirmTitle")} message={t("editor.reloadConfirmMessage", { file: fileName })} confirmLabel={t("editor.reloadDiscard")} danger onCancel={cancelReload} onConfirm={readFromDisk} />}
 			{(actionError || draft?.error) && (
 				<div role="alert" className="flex shrink-0 items-center justify-between gap-2 px-3 py-2 text-caption text-destructive">
-					{actionError ?? draft?.error}
+					{actionError ?? (draft?.error?.includes("EDITOR_DISK_CONFLICT") ? t("editor.diskConflict") : draft?.error)}
 					{draft?.error && (
 						<Button variant="ghost" size="sm" disabled={saving} onClick={() => void saveNow()}>
 							{t("common.retry")}

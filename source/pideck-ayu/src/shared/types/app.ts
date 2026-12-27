@@ -181,6 +181,8 @@ export type PiCliUpdateResult = {
 	command: string;
 	output: string;
 	updated: boolean;
+	/** Local version verified after a checked plugin update. */
+	installedVersion?: string;
 	/** An execution error is distinct from a successful no-op update. */
 	failed?: boolean;
 };

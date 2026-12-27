@@ -108,6 +108,7 @@ const defaultSettings: AppSettings = {
 	composerImageReferences: false,
 	sessionTabsVisible: false,
 	computerPluginAutoUpdate: true,
+	pluginRegistry: "npm",
 	desktopMcpEnabled: false,
 	desktopMcpAllowWrites: false,
 	removedComputerPlugins: [],
@@ -360,6 +361,7 @@ export class SettingsStore {
 			for (const field of ["composerImageNumbering", "composerImageReferences", "sessionTabsVisible", "computerPluginAutoUpdate", "desktopMcpEnabled", "desktopMcpAllowWrites"] as const) {
 				if (typeof this.settings[field] !== "boolean") this.settings[field] = defaultSettings[field];
 			}
+			if (this.settings.pluginRegistry !== "npmmirror") this.settings.pluginRegistry = "npm";
 			this.settings.removedComputerPlugins = Array.isArray(this.settings.removedComputerPlugins) ? this.settings.removedComputerPlugins.filter((source) => ["piagent-app-snapshot", "@injaneity/pi-computer-use"].includes(source)) : [];
 			// 公告通知开关同理：旧配置缺字段回落 true（默认开启），脏数据（字符串等）也回落。
 			if (typeof this.settings.announcementNotificationEnabled !== "boolean") {
@@ -511,6 +513,7 @@ export class SettingsStore {
 		for (const field of ["composerImageNumbering", "composerImageReferences", "sessionTabsVisible", "computerPluginAutoUpdate", "desktopMcpEnabled", "desktopMcpAllowWrites"] as const) {
 			if (field in safePatch && typeof safePatch[field] !== "boolean") delete safePatch[field];
 		}
+		if ("pluginRegistry" in safePatch && safePatch.pluginRegistry !== "npm" && safePatch.pluginRegistry !== "npmmirror") delete safePatch.pluginRegistry;
 		if ("removedComputerPlugins" in safePatch) safePatch.removedComputerPlugins = Array.isArray(safePatch.removedComputerPlugins) ? [...new Set(safePatch.removedComputerPlugins.filter((source) => ["piagent-app-snapshot", "@injaneity/pi-computer-use"].includes(source)))] : [];
 		// 按供应商/模型代理白名单变更时做规范化（去重去空白），避免非法值写入磁盘。
 		if ("piProxyProviders" in safePatch) {
@@ -657,7 +660,9 @@ export class SettingsStore {
 		if ("dshManualStopped" in safePatch && typeof safePatch.dshManualStopped !== "boolean") {
 			delete safePatch.dshManualStopped;
 		}
-		this.settings = { ...this.settings, ...safePatch };
+		// 插件操作只读取已落盘的源，其他设置仍即时生效。保留 safePatch 供成功后审计。
+		const { pluginRegistry, ...immediatePatch } = safePatch;
+		this.settings = { ...this.settings, ...immediatePatch };
 		// 生图字段来自渲染层，非法值丢掉，避免下次请求带坏 size/watermark。
 		if ("imageGenSize" in safePatch) {
 			this.settings.imageGenSize = parseImageGenSize(this.settings.imageGenSize) ?? DEFAULT_IMAGE_GEN_SIZE;
@@ -682,7 +687,7 @@ export class SettingsStore {
 			this.settings.themeScheduleLightStart = schedule.lightStart;
 			this.settings.themeScheduleDarkStart = schedule.darkStart;
 		}
-		await this.save();
+		await this.save(pluginRegistry);
 		this.applyMenu();
 		// 配置变更审计（统一在此留痕，覆盖 IPC 与 pet/extension/editors 等所有直写路径）：
 		// 只记变更的 key 列表，不记值——避免 proxyUrl 等敏感内容落盘；值变更回查用 save 前的内存态
@@ -740,10 +745,13 @@ export class SettingsStore {
 		}
 	}
 
-	private save(): Promise<void> {
+	private save(pluginRegistry?: AppSettings["pluginRegistry"]): Promise<void> {
 		// 串行化：把每次写盘接到上一次之后，避免并发 update 的 writeFile 交叉撕裂
 		//（迁移钩子的 fire-and-forget save 与 IPC 快速连续 update 会并发触发）。
-		const run = this.saveChain.catch(() => undefined).then(() => this.writeAtomic());
+		const run = this.saveChain.catch(() => undefined).then(async () => {
+			await this.writeAtomic(pluginRegistry);
+			if (pluginRegistry !== undefined) this.settings.pluginRegistry = pluginRegistry;
+		});
 		this.saveChain = run;
 		return run;
 	}
@@ -754,10 +762,11 @@ export class SettingsStore {
 	 * 替换前把当前版本复制为 .bak——load() 遇到主文件损坏时优先回退 .bak，
 	 * 避免全部用户设置静默回默认。首启无旧文件时复制失败静默忽略（无备份可做）。
 	 */
-	private async writeAtomic(): Promise<void> {
+	private async writeAtomic(pluginRegistry?: AppSettings["pluginRegistry"]): Promise<void> {
 		await mkdir(app.getPath("userData"), { recursive: true });
 		// showThinking 由 pi agent 的 hideThinkingBlock 决定，不持久化到桌面 settings.json
 		const { showThinking: _unused, ...persistable } = this.settings;
+		if (pluginRegistry !== undefined) persistable.pluginRegistry = pluginRegistry;
 		const tmpPath = `${this.filePath}.tmp`;
 		await writeFile(tmpPath, JSON.stringify(persistable, null, 2), "utf8");
 		await copyFile(this.filePath, `${this.filePath}.bak`).catch(() => undefined);

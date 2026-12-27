@@ -20,6 +20,7 @@ type UpdatesTabProps = {
 	piChecking: boolean;
 	onCheckPi: () => Promise<void> | void;
 	onEnsureWslSettingsSaved: () => Promise<boolean>;
+	onRegistryChange: (registry: NonNullable<AppSettings["pluginRegistry"]>) => Promise<boolean>;
 	piUpdateChecking: boolean;
 	onCheckPiUpdate: () => void;
 	piUpdating: boolean;
@@ -124,7 +125,7 @@ export function UpdatesTab(props: UpdatesTabProps) {
 				)}
 			</SettingsSection>
 
-			{!waitingForEdition && <ResourceUpdatesPanel managed={props.appInfo.managedDistribution} />}
+			{!waitingForEdition && <ResourceUpdatesPanel managed={props.appInfo.managedDistribution} registry={props.draft.pluginRegistry ?? "npm"} onRegistryChange={props.onRegistryChange} />}
 
 			<SettingsSection title={t("settings.sectionUpdates")}>
 				{waitingForEdition ? (

@@ -317,7 +317,7 @@ export function ComposerBottomBar(props: {
 	/** Per-submission access to the standalone Pi Computer Use extension. */
 	computerUseControl?: ReactNode;
 	/** 快捷消息入口（自包含组件，摆在安全控制位右侧，符合「权限右边」的固定习惯） */
-	quickMessagesControl?: ReactNode;
+	quickMessagesControl?: (modelId?: string) => ReactNode;
 	voiceControls: ReactNode;
 	sendControls: ReactNode;
 	onPickModel: () => void;
@@ -633,7 +633,7 @@ export function ComposerBottomBar(props: {
 				<>
 					{props.computerUseControl}
 					{props.securityControl}
-					{props.quickMessagesControl}
+					{props.quickMessagesControl?.(props.modelPending ? undefined : modelFrom?.modelId)}
 				</>
 			)}
 		</>

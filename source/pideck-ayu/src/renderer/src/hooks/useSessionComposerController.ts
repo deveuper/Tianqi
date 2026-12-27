@@ -1944,12 +1944,29 @@ export function useSessionComposerController(options: UseSessionComposerControll
 		[draft, sessionId, setDraft],
 	);
 
+	// 按编辑器内最新文本应用可逆提示，避免覆盖 IME 刚提交的文字。
+	const applyPromptAssist = useCallback(
+		(transform: (value: string) => string) => {
+			const current = liveDomDraftRef.current.sessionId === sessionId ? liveDomDraftRef.current.value : draft;
+			const next = transform(current);
+			if (next === current) return;
+			liveDomDraftRef.current = { sessionId, value: next };
+			setDraft(next);
+			setCursor(next.length);
+			caretRef.current = { pos: next.length, forValue: next };
+			setPicker(null);
+			requestAnimationFrame(() => focusComposer(editorRef.current));
+		},
+		[draft, sessionId, setDraft],
+	);
+
 	// 快捷消息插入：把条目原文追加到草稿尾（与 insertSkillContent 同构），
 	// 但刻意不剥 frontmatter——用户写下的条目正文就该原样进输入框，
 	// 不能被当成「提示词模板头」处理（否则以 --- 开头的条目会被吃掉一段）。
 	const insertQuickMessage = useCallback(
 		(text: string) => {
-			const next = appendContentToDraft(draft, text.trim());
+			const current = liveDomDraftRef.current.sessionId === sessionId ? liveDomDraftRef.current.value : draft;
+			const next = appendContentToDraft(current, text.trim());
 			liveDomDraftRef.current = { sessionId, value: next };
 			setDraft(next);
 			caretRef.current = { pos: next.length, forValue: next };
@@ -2127,6 +2144,7 @@ export function useSessionComposerController(options: UseSessionComposerControll
 			insertSkillInvocation,
 			insertSkillContent,
 			insertQuickMessage,
+			applyPromptAssist,
 		},
 		modals: {
 			closePreview: () => setPreviewImage(null),

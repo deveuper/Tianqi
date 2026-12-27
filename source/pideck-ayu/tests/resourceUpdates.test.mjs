@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { atom, createStore } from "jotai";
 import { loadTsCommonJs } from "./helpers/loadTsCommonJs.mjs";
 
 const { githubPackageSource, gitPackageTrackingRef, npmTrackingSpec } = loadTsCommonJs("src/main/extensions/packageUpdateSource.ts");
@@ -76,4 +77,46 @@ test("pause finishes an in-flight install and resumes later rows in order", asyn
 	paused = false;
 	assert.equal((await processResourceUpdateQueue(remaining, () => paused, apply, status)).length, 0);
 	assert.deepEqual(events.slice(4), ["second:running", "second:error", "third:running", "third:updated"]);
+});
+
+test("changing registry waits for a successful save, bypasses remote cache and verifies the installed version", async () => {
+	const store = createStore();
+	const { switchResourceRegistryAtom, checkResourceUpdatesAtom, runResourceUpdateQueueAtom, resourceUpdateStateAtom } =
+		loadTsCommonJs("src/renderer/src/components/app/settings/resourceUpdateState.ts", { stubs: {
+			"../../../atoms/computer-plugin-atoms": { workingAgentsAtom: atom(false), computerPluginUpdateStatusAtom: atom({ phase: "idle" }) },
+		} });
+	const calls = [];
+	const check = async () => ({ ok: true, hasUpdate: false });
+	const api = {
+		extensions: {
+			list: async (versions, refresh) => {
+				calls.push([versions, refresh]);
+				return { extensions: [{ id: "x", source: "npm:fixture", scope: "user", currentVersion: "1.0.0", latestVersion: "2.0.0", hasUpdate: true }] };
+			},
+			builtInCheck: check,
+			updateOne: async (...args) => {
+				calls.push(args);
+				return { updated: true, installedVersion: "2.0.0" };
+			},
+		},
+		contentStore: { skillsCheck: check }, skills: { list: async () => ({ skills: [] }) }, config: { getMcp: async () => ({ servers: [] }) },
+	};
+	const state = () => store.get(resourceUpdateStateAtom);
+	await store.set(checkResourceUpdatesAtom, api, "dev", true);
+	await store.set(switchResourceRegistryAtom, api, true, async () => false);
+	assert.equal(state().failed, true);
+	assert.equal(state().rows[0].current, "1.0.0");
+	assert.deepEqual(calls, [[true, false]]);
+	await store.set(switchResourceRegistryAtom, api, true, async () => {
+		assert.equal(state().checking, true);
+		await store.set(runResourceUpdateQueueAtom, api, ["package:x"]);
+		return true;
+	});
+	assert.equal(state().failed, false);
+	assert.equal(state().branch, "dev");
+	assert.deepEqual(calls, [[true, false], [true, true]]);
+	await store.set(runResourceUpdateQueueAtom, api, ["package:x"]);
+	assert.equal(state().rows[0].status, "updated");
+	assert.equal(state().rows[0].current, "2.0.0");
+	assert.deepEqual(calls.at(-1), ["npm:fixture", true, "2.0.0"]);
 });

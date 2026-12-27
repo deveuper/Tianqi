@@ -44,11 +44,12 @@ export function looksDeepSeekBacked(provider: ProviderConfig, providerName?: str
 }
 
 /** Only verified official Chat endpoints qualify; model names and relay URLs are not protocol evidence. */
-function isOfficialMiMoChatEndpoint(provider: ProviderConfig): boolean {
+export function isOfficialMiMoChatEndpoint(provider: Pick<ProviderConfig, "api" | "baseUrl">): boolean {
 	if (provider.api !== "openai-completions" && provider.api !== "openai-chat-completions") return false;
 	try {
 		const url = new URL(provider.baseUrl ?? "");
-		return url.protocol === "https:" && (url.hostname === "api.xiaomimimo.com" || url.hostname === "token-plan-cn.xiaomimimo.com") && url.pathname.replace(/\/+$/, "") === "/v1" && !url.username && !url.password && !url.port && !url.search && !url.hash;
+		const official = ["api.xiaomimimo.com", "token-plan-cn.xiaomimimo.com", "token-plan-sgp.xiaomimimo.com", "token-plan-ams.xiaomimimo.com"];
+		return url.protocol === "https:" && official.includes(url.hostname) && /^\/v1\/?$/.test(url.pathname) && !url.username && !url.password && !url.port && !url.search && !url.hash;
 	} catch {
 		return false;
 	}
@@ -61,7 +62,7 @@ function isOfficialMiMoChatEndpoint(provider: ProviderConfig): boolean {
  * 接口接受 reasoning_effort 参数。显式 true/false 均保留，缺省交给 Pi 协议默认值。
  *
  * requiresReasoningContentOnAssistantMessages 联动：仅当该键缺省（用户未表态）且
- * provider 看着是 DeepSeek 系后端时写 true（见 looksDeepSeekBacked）。显式 true/false
+ * provider 是官方 MiMo Chat 或看着是 DeepSeek 系后端时写 true。显式 true/false
  * 一律尊重——false 是用户「我知道不需要」的表态，不能被自动判定反复打开。
  *
  * supportsStrictMode **刻意不做任何推导**：它只在用户显式表态时存在，未表态就不写。
@@ -76,12 +77,13 @@ export function deriveProviderCompat(provider: ProviderConfig, providerName?: st
 	if (isLocalModelEndpoint(provider.baseUrl)) return { ...(provider.compat ?? {}) };
 	const compat: ProviderCompat = { ...(provider.compat ?? {}) };
 	if (compat.supportsDeveloperRole !== true) compat.supportsDeveloperRole = false;
-	if (compat.requiresReasoningContentOnAssistantMessages === undefined && looksDeepSeekBacked(provider, providerName)) {
+	const mimoChat = isOfficialMiMoChatEndpoint(provider);
+	if (compat.requiresReasoningContentOnAssistantMessages === undefined && (mimoChat || looksDeepSeekBacked(provider, providerName))) {
 		compat.requiresReasoningContentOnAssistantMessages = true;
 	}
 	// Official MiMo Chat uses thinking: {type: enabled/disabled}; Pi's deepseek format
 	// emits this payload, including off. Never replace an explicit saved format.
-	if (compat.thinkingFormat === undefined && isOfficialMiMoChatEndpoint(provider)) compat.thinkingFormat = "deepseek";
+	if (compat.thinkingFormat === undefined && mimoChat) compat.thinkingFormat = "deepseek";
 	return compat;
 }
 

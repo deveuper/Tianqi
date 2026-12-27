@@ -38,16 +38,16 @@ import type {
 import type { PendingUiRequestSnapshot } from "../sessions/SessionRuntimeCoordinator";
 import { replaceExpandedRefBlocksWithLabels } from "../../shared/expandedRefBlocks";
 import { serializeWebClientDictionaries, webEnUS } from "./WebI18n";
+import { canListenOnWebHost, isWebLoopback } from "./WebNetwork";
 import { WebEventStreamRouter, serializeSseFrame, type PiEvent } from "./WebEventStream";
 
 type WebServiceSettings = Pick<AppSettings, "webServiceEnabled" | "webServiceHost" | "webServicePort">;
 
 /**
  * 仅环回地址绑定时不启用令牌校验：本机页面与既有测试无需令牌；
- * 一旦绑定到网卡（0.0.0.0 / 局域网 IP / ::），所有 /api/*（/api/health 除外）强制令牌，
+ * 选择本机私网地址后，所有 /api/*（/api/health 除外）强制令牌，
  * 阻断局域网内任意主机的建项目/发 prompt/删会话等未授权调用（memo H2）。
  */
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 
 /** /api JSON 请求体逻辑上限：超出后丢弃剩余数据并回 413（合法 payload 都是短 JSON，见 memo H3） */
 const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
@@ -245,8 +245,7 @@ export class WebServiceManager {
 	}
 
 	private async start(host: string, port: number) {
-		// 启动时绑定 pi 事件源；路由器只在存在活跃 SSE 连接时转发，空闲时零开销。
-		this.eventStreamRouter.bindPiSource(this.deps.subscribePiEvents);
+		if (!canListenOnWebHost(host)) throw new Error("Select a loopback or an assigned private IPv4 address for Web access.");
 		const server = createServer(async (request, response) => {
 			try {
 				await this.handleRequest(request, response, host, port, server);
@@ -274,7 +273,7 @@ export class WebServiceManager {
 
 		await new Promise<void>((resolve, reject) => {
 			server.once("error", reject);
-			server.listen(port, host, () => {
+			server.listen(port, host === "localhost" ? "127.0.0.1" : host, () => {
 				server.off("error", reject);
 				resolve();
 			});
@@ -282,7 +281,8 @@ export class WebServiceManager {
 		this.server = server;
 		// 令牌每次启动随机重生成：泄露的旧令牌在服务重启后即失效。
 		this.authToken = randomUUID();
-		this.requiresAuth = !LOOPBACK_HOSTS.has(host);
+		this.requiresAuth = !isWebLoopback(host);
+		this.eventStreamRouter.bindPiSource(this.deps.subscribePiEvents);
 		this.current = {
 			host,
 			port: this.getPort(server, port),
@@ -292,7 +292,20 @@ export class WebServiceManager {
 	}
 
 	private async handleRequest(request: IncomingMessage, response: ServerResponse, host: string, port: number, server: Server) {
-		const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
+		const authority = request.headers.host?.toLowerCase();
+		const expectedHost = host === "::1" ? "[::1]" : host;
+		const boundPort = this.getPort(server, port);
+		const suffix = boundPort === 80 ? "" : ":" + boundPort;
+		const validHost = authority === expectedHost + suffix ||
+			(isWebLoopback(host) && (authority === "localhost" + suffix || authority === "127.0.0.1" + suffix || authority === "[::1]" + suffix));
+		const origin = "http://" + authority;
+		response.setHeader("referrer-policy", "no-referrer");
+		response.setHeader("x-frame-options", "DENY");
+		if (!validHost || (request.headers.origin !== undefined && request.headers.origin !== origin)) {
+			this.sendError(response, 403, "webError.unauthorized", "Open this service from its own address.");
+			return;
+		}
+		const url = new URL(request.url ?? "/", origin);
 		if (request.method === "OPTIONS") {
 			this.sendNoContent(response);
 			return;
@@ -308,7 +321,7 @@ export class WebServiceManager {
 			return;
 		}
 
-		// 非环回绑定（0.0.0.0 / 局域网 IP）时强制令牌；环回绑定豁免保持本机/测试零摩擦。
+		// 私网地址绑定时强制令牌；环回绑定豁免保持本机/测试零摩擦。
 		// GET 与 SSE 允许 ?token= 查询参数（浏览器 EventSource 无法携带 header），其余走 Authorization: Bearer。
 		if (this.requiresAuth && url.pathname.startsWith("/api/") && !this.isAuthorized(request, url)) {
 			this.sendError(response, 401, "webError.unauthorized", "A valid web service token is required");
@@ -583,7 +596,7 @@ export class WebServiceManager {
 		const streamMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/stream$/);
 		if (streamMatch && request.method === "GET") {
 			const sessionId = decodeURIComponent(streamMatch[1]);
-			this.handleStream(sessionId, request, response);
+			this.handleStream(sessionId, response);
 			return;
 		}
 
@@ -603,9 +616,9 @@ export class WebServiceManager {
 				return;
 			}
 			// 取最后一条 user 消息的文本（useChat 的 parts 或 content 均可）
-			const lastUser = [...(body.messages ?? [])].reverse().find((message) => message.role === "user");
-			const partsText = (lastUser?.parts ?? [])
-				.filter((part) => part.type === "text" && typeof part.text === "string")
+			const lastUser = Array.isArray(body.messages) ? body.messages.findLast((message) => message?.role === "user") : undefined;
+			const partsText = (Array.isArray(lastUser?.parts) ? lastUser.parts : [])
+				.filter((part) => part?.type === "text" && typeof part.text === "string")
 				.map((part) => part.text ?? "")
 				.join("");
 			const contentText = typeof lastUser?.content === "string" ? lastUser.content : "";
@@ -623,8 +636,8 @@ export class WebServiceManager {
 			// 幂等），不同轮必然不同，正好是投递缓存需要的键；缺失时退化为一次性 UUID。
 			const requestId = body.messageId?.trim() || crypto.randomUUID();
 
-			// 先开流（事件可能在 prompt 预检返回前就到达），再发 prompt。
-			this.handleStream(sessionId, request, response);
+			// Subscribe before dispatch to retain fast replies, but never acknowledge a rejected prompt.
+			const acceptStream = this.handleStream(sessionId, response, true);
 			const result = await this.deps
 				.sendSessionPrompt({
 					sessionId,
@@ -636,13 +649,11 @@ export class WebServiceManager {
 					error: error instanceof Error ? error.message : String(error),
 				}));
 			if (!result.accepted) {
-				// 预检拒绝：向已建立的流写入 error + finish + [DONE]，
-				// 前端 useChat 会进入 error 状态并可重试。
-				// 无法直接访问 router 的 entry，走响应流写协议帧。
-				const errText = typeof result.error === "string" ? result.error : "Prompt was rejected";
-				this.writeStreamError(response, errText);
+				const reason = typeof result.error === "string" ? result.error : "Prompt was rejected";
+				if (!response.destroyed) this.sendError(response, 409, "webError.promptRejected", reason);
 				return;
 			}
+			acceptStream();
 			return;
 		}
 		const sessionRuntimeMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/runtime\/(stop|abort|restart|compact|state|commands|export-html|edit-message|delete-message|prepare-resend|models|model|thinking|permission|clone|rewind-list|rewind-diff|rewind-restore)$/);
@@ -1430,7 +1441,7 @@ export class WebServiceManager {
 		const body = await readFile(filePath);
 		response.writeHead(200, {
 			"content-type": this.contentType(filePath),
-			"cache-control": filePath.endsWith("index.html") ? "no-store" : "public, max-age=31536000, immutable",
+			"cache-control": extname(filePath).toLowerCase() === ".html" ? "no-store" : "public, max-age=31536000, immutable",
 		});
 		response.end(body);
 	}
@@ -1466,7 +1477,6 @@ export class WebServiceManager {
 		response.writeHead(200, {
 			"content-type": "application/json; charset=utf-8",
 			"cache-control": "no-store",
-			"access-control-allow-origin": "*",
 		});
 		response.end(serializePublicWebPayload(body));
 	}
@@ -1475,21 +1485,24 @@ export class WebServiceManager {
 	 * SSE 流式响应：把 pi agent 事件以 AI SDK UIMessageStream 协议推送给指定 session 的订阅者。
 	 * 连接保持到 agent_end（或客户端断开）；断开时由 response close 事件清理路由注册。
 	 */
-	private handleStream(sessionId: string, request: IncomingMessage, response: ServerResponse): void {
-		// 写入 SSE 响应头；AI SDK 前端（useChat）靠 x-vercel-ai-ui-message-stream: v1 识别协议。
-		response.writeHead(200, {
-			"content-type": "text/event-stream; charset=utf-8",
-			"cache-control": "no-cache, no-transform",
-			connection: "keep-alive",
-			"x-accel-buffering": "no",
-			"access-control-allow-origin": "*",
-			"x-vercel-ai-ui-message-stream": "v1",
-		});
-		response.flushHeaders?.();
+	private handleStream(sessionId: string, response: ServerResponse, defer = false) {
+		let accepted = false;
+		let finished = false;
+		let overflow = false;
+		const early: string[] = [];
+		let bytes = 0;
 
-		// 写出原始 wire 文本（帧或 [DONE]）；返回 false 表示连接已断开。
 		const writeRaw = (wire: string): boolean => {
 			if (response.writableEnded || response.destroyed) return false;
+			if (!accepted) {
+				bytes += Buffer.byteLength(wire);
+				if (bytes > 1024 * 1024) {
+					overflow = true;
+					return false;
+				}
+				early.push(wire);
+				return true;
+			}
 			try {
 				response.write(wire);
 				return true;
@@ -1498,55 +1511,48 @@ export class WebServiceManager {
 			}
 		};
 
-		// 注册连接；onClose 在客户端断开/服务停止时被调，确保不再向失效 socket 写数据。
-		const close = this.eventStreamRouter.add(
-			sessionId,
-			writeRaw,
-			() => {
-				if (!response.writableEnded) {
-					try {
-						response.end();
-					} catch {
-						// 已销毁的连接 end() 抛错可忽略
-					}
-				}
-			},
-			() => {
-				if (!response.writableEnded) response.end();
-			},
-		);
-
-		// 客户端断开（页面刷新/关闭）时清理；对已结束的请求忽略重复事件。
-		const onClientClose = () => close();
-		response.once("close", onClientClose);
-		request.once("close", onClientClose);
-
-		// 心跳：部分代理/浏览器会因空闲断开长连接；每 15s 发一个注释帧保持活跃。
-		const heartbeat = setInterval(() => {
-			if (response.writableEnded || response.destroyed) {
-				clearInterval(heartbeat);
-				close();
-				return;
-			}
-			try {
-				response.write(": ping\n\n");
-			} catch {
-				clearInterval(heartbeat);
-				close();
-			}
-		}, 15_000);
-
-		// 连接关闭时清理心跳与监听器。
+		const close = this.eventStreamRouter.add(sessionId, writeRaw, () => {
+			if (!response.destroyed && !response.writableEnded) response.end();
+		}, () => {
+			finished = true;
+			if (accepted && !response.destroyed && !response.writableEnded) response.end();
+		});
+		// IncomingMessage.close also fires on completion of a normal POST body.
+		// Only the response socket tells us when a live event stream disconnects.
+		let heartbeat: ReturnType<typeof setInterval> | undefined;
 		response.once("close", () => {
 			clearInterval(heartbeat);
-			response.removeListener("close", onClientClose);
-			request.removeListener("close", onClientClose);
+			close();
 		});
+		const accept = () => {
+			if (accepted || response.destroyed || response.writableEnded) return;
+			accepted = true;
+			response.writeHead(200, {
+				"content-type": "text/event-stream; charset=utf-8",
+				"cache-control": "no-cache, no-transform",
+				connection: "keep-alive",
+				"x-accel-buffering": "no",
+				"x-vercel-ai-ui-message-stream": "v1",
+			});
+			response.flushHeaders?.();
+			if (overflow) {
+				this.writeStreamError(response, "Early response exceeded the stream buffer. Reload this session to view the result.");
+				return;
+			}
+			for (const wire of early) writeRaw(wire);
+			early.length = 0;
+			if (finished) response.end();
+			else heartbeat = setInterval(() => {
+				if (!writeRaw(": ping\n\n")) close();
+			}, 15_000);
+		};
+		if (!defer) accept();
+		return accept;
 	}
 
 	/**
 	 * 向已打开的 SSE 响应写入 AI SDK 错误帧 + finish + [DONE]。
-	 * 用于 prompt 预检被拒时（useChat 收到 error 帧进入 error 状态）。
+	 * 已接收任务但流异常时，告知 useChat 可以重新加载历史。
 	 */
 	private writeStreamError(response: ServerResponse, errorText: string): void {
 		if (response.writableEnded || response.destroyed) return;
@@ -1573,7 +1579,6 @@ export class WebServiceManager {
 		response.writeHead(statusCode, {
 			"content-type": "application/json; charset=utf-8",
 			"cache-control": "no-store",
-			"access-control-allow-origin": "*",
 		});
 		response.end(
 			JSON.stringify({
@@ -1586,7 +1591,6 @@ export class WebServiceManager {
 
 	private sendNoContent(response: ServerResponse) {
 		response.writeHead(204, {
-			"access-control-allow-origin": "*",
 			"access-control-allow-methods": "GET,POST,OPTIONS",
 			"access-control-allow-headers": "content-type",
 		});

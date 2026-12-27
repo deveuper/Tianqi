@@ -21,6 +21,7 @@ import {
 	listUsableModels,
 	parseMoaArgs,
 	readMoaCheckpoint,
+	restorePausedMoa,
 	requestMoaRpc,
 	validatePreference,
 	updateMoaDefaultPreferences,
@@ -82,6 +83,7 @@ type MoaDashboard = {
 	status: string;
 	events: string[];
 	results: string[];
+	reusedResults?: string[];
 	runId?: string;
 	snapshot: MoaRunSnapshot;
 	persist?: (snapshot: MoaRunSnapshot) => void;
@@ -215,6 +217,7 @@ function registerMoaCommand(pi: ExtensionAPI, readBossHandoff: (ctx: ExtensionCo
 					if (!response.success) throw new Error(response.error?.message ?? "MoA恢复失败");
 					const id = readRunId(response.data); if (!id) throw new Error("MoA恢复没有返回运行标识");
 					run.runId = id; run.snapshot.runId = id; run.snapshot.status = "running"; run.launchUnconfirmed = false; run.status = "正在运行";
+					run.results = [...(run.reusedResults ?? [])];
 					run.events.push("已从暂停阶段恢复；完成阶段复用原结果，未完成阶段重新请求"); renderMoaWidget(run); flushMoaChildEvents(id); startMoaProgress(run);
 					const earlyCompletion = recentMoaCompletions.get(id); if (earlyCompletion) { recentMoaCompletions.delete(id); void completeMoaRun(pi, run, earlyCompletion); }
 				} catch (error) { if (activeMoa === run) { run.approvalBridge?.close(); run.snapshot.status = "paused"; run.status = "恢复失败；暂停证据保留"; run.runId = previousRunId; run.launchUnconfirmed = false; renderMoaWidget(run); } ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
@@ -675,7 +678,7 @@ async function synchronizeMoaProgress(run: ActiveMoa): Promise<void> {
 				run.stageOutputs ??= new Map();
 				run.stageOutputs.set(index, `${step.label ?? progress.role} [${step.status}]：\n${output.slice(-5000)}`);
 				if (run.stageOutputs.size > 40) run.stageOutputs.delete(Math.min(...run.stageOutputs.keys()));
-				run.results = [...run.stageOutputs.entries()].sort(([a], [b]) => a - b).map(([, output]) => output);
+				run.results = [...(run.reusedResults ?? []), ...[...run.stageOutputs.entries()].sort(([a], [b]) => a - b).map(([, output]) => output)];
 				run.snapshot.events.push({ ...progress, state: "output", resultStatus: step.status, text: output.slice(-1000) });
 				if (run.snapshot.events.length > 80) run.snapshot.events.shift();
 				recordMoaChild(run, { id: progress.childId, type: progress.role, description: run.task, status: step.status === "completed" ? "completed" : "error", result: native.output, childSessionPath: progress.childSessionPath, ...(typeof step.error === "string" ? { error: step.error } : {}), completedAt: step.lastActivityAt ?? Date.now() });
@@ -700,11 +703,12 @@ async function completeMoaRun(pi: ExtensionAPI, run: ActiveMoa, event: Record<st
 	run.approvalBridge?.close();
 	const state = typeof event.state === "string" ? event.state : "";
 	let results = Array.isArray(event.results) ? event.results : [];
+	let recovered: Awaited<ReturnType<typeof recoverMoaChildResults>> = [];
 	// Completion notifications can omit the failure reason or contain "(no output)"
 	// even while the owned status and native child session retain the real evidence.
 	if (run.runId) {
 		try {
-			const recovered = await recoverMoaChildResults({ directory: path.join(process.env.PI_SUBAGENTS_TEMP_ROOT!, "async-subagent-runs", run.runId), tempRoot: process.env.PI_SUBAGENTS_TEMP_ROOT!, runId: run.runId, parentSessionFile: run.snapshot.sessionFile!, parentSessionId: run.snapshot.piSessionId });
+			recovered = await recoverMoaChildResults({ directory: path.join(process.env.PI_SUBAGENTS_TEMP_ROOT!, "async-subagent-runs", run.runId), tempRoot: process.env.PI_SUBAGENTS_TEMP_ROOT!, runId: run.runId, parentSessionFile: run.snapshot.sessionFile!, parentSessionId: run.snapshot.piSessionId });
 			if (recovered.length) results = recovered.map((result, index) => ({ ...(results[index] && typeof results[index] === "object" ? results[index] as Record<string, unknown> : {}), ...result }));
 			for (const result of recovered) if (result.recoveryError) run.events.push(`子会话记录恢复失败：${result.recoveryError}`);
 		} catch (error) {
@@ -712,7 +716,7 @@ async function completeMoaRun(pi: ExtensionAPI, run: ActiveMoa, event: Record<st
 		}
 	}
 	if (activeMoa !== run || run.ctx.sessionManager.getSessionId() !== run.snapshot.piSessionId) return;
-	run.results = results.map((value, index) => {
+	const currentResults = results.map((value, index) => {
 		if (!value || typeof value !== "object") return `Agent ${index + 1}：结果格式无法识别`;
 		const result = value as Record<string, unknown>;
 		const agent = typeof result.agent === "string" ? result.agent : `Agent ${index + 1}`;
@@ -736,12 +740,15 @@ async function completeMoaRun(pi: ExtensionAPI, run: ActiveMoa, event: Record<st
 		recordMoaChild(run, { id, type: label, description: `${run.task} · ${model ?? ""}`, status: childStatus, result: summary, ...(childSessionPath ? { childSessionPath } : {}), ...(typeof result.error === "string" ? { error: result.error } : {}), completedAt: Date.now() });
 		return `${label} [${status}]：${summary.replace(/\s+/g, " ").slice(0, 1200)}`;
 	});
+	run.results = [...(run.reusedResults ?? []), ...currentResults];
 	if (run.pauseRequested && ["stopped", "cancelled", "canceled"].includes(state)) {
 		try {
 			const status = await readOwnedMoaStatus({ directory: path.join(process.env.PI_SUBAGENTS_TEMP_ROOT!, "async-subagent-runs", run.runId!), tempRoot: process.env.PI_SUBAGENTS_TEMP_ROOT!, runId: run.runId!, parentSessionId: run.snapshot.piSessionId, parentSessionFile: run.snapshot.sessionFile! });
 			if (activeMoa !== run || run.ctx.sessionManager.getSessionId() !== run.snapshot.piSessionId) return;
 			const checkpoints = Array.isArray(status.workflow?.emits) ? status.workflow.emits : [];
-			run.checkpoint = readMoaCheckpoint(checkpoints.at(-1));
+			const restored = restorePausedMoa(checkpoints.at(-1), recovered, run.snapshot);
+			run.checkpoint = restored.checkpoint;
+			run.reusedResults = [...(run.reusedResults ?? []), ...restored.previews].slice(-40);
 			run.snapshot.status = "paused"; run.status = "已暂停；完成阶段和原任务保留"; run.completing = false;
 			run.events.push("当前子Agent已取消。恢复会重试未完成阶段，不重做已完成阶段。"); renderMoaWidget(run);
 			return;

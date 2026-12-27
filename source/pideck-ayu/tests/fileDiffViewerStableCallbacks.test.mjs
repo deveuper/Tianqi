@@ -88,6 +88,8 @@ test("empty historical snapshots never read current disk and both sides of a dif
 
 test("viewer applies the current read before acquiring image URLs and keeps saves scoped", () => {
 	assert.match(viewer, /await readFileViewerDocument\([\s\S]*?if \(cancelled\) return;[\s\S]*?URL\.createObjectURL/);
-	assert.match(viewer, /drafts\.edit\(draftKey, diskContent, value, \(latest\) => writeContent\(props\.filePath, latest, props\.fileAccessScope\)\)/);
+	assert.match(viewer, /drafts\.edit\(draftKey, diskContent, value, \(latest, saved\) => writeContent\(props\.filePath, latest, props\.fileAccessScope, saved\)\)/);
+	assert.match(readFileSync("src/renderer/src/hooks/useFileEditor.ts", "utf8"), /writeFileContent\(path, content, scope, saved\)/);
+	assert.match(readFileSync("src/preload/index.ts", "utf8"), /invoke\(ipcChannels\.filesWriteContent, path, content, scope, saved\)/);
 	assert.match(viewer, /props\.fileAccessScope\?\.sessionId, props\.fileAccessScope\?\.folderPath/);
 });

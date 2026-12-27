@@ -2272,7 +2272,7 @@ function ConfigModalContent(props: ConfigModalContentProps) {
 		const projectIdHere = resourceScope === "project" ? effectiveProjectId : undefined;
 		try {
 			const [globalResult, projectResult, discoveryResult] = await Promise.all([
-				api.extensions.list(forceRefresh),
+				api.extensions.list(forceRefresh, forceRefresh),
 				projectIdHere && hasProject ? api.projectResources.list(projectIdHere) : Promise.resolve(emptyProjectResourceData()),
 				projectIdHere && hasProject ? api.projectResources.discovery(projectIdHere) : Promise.resolve(emptyDiscoveryData()),
 			]);

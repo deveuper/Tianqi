@@ -6,6 +6,8 @@ import { useSessionMoa } from "../../hooks/useSessionMoa";
 import { useSessionSubagents } from "../../hooks/useSessionSubagents";
 import { t } from "../../i18n";
 import { activeSessionSubagents } from "../../utils/sessionTaskActivity";
+import { pendingSessionRequests } from "../../utils/sessionOverview";
+import { SessionOverview } from "./SessionOverview";
 import { Button } from "../ui-shadcn/button";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui-shadcn/popover";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../ui-shadcn/dialog";
@@ -28,6 +30,8 @@ export function SessionTaskActivity({ sessionId }: { sessionId: string }) {
 	const [open, setOpen] = useAtom(sessionTaskActivityOpenAtomFamily(sessionId));
 	const [discussionOpen, setDiscussionOpen] = useAtom(sessionMoaWorkbenchOpenAtomFamily(sessionId));
 	const working = runtime?.status === "running" || activeChildren.length > 0 || moa.active;
+	const pending = pendingSessionRequests(runtime, ui);
+	const waiting = pending > 0 ? t("sessionTask.waiting", { count: pending }) : undefined;
 	const ordered = [...activeChildren, ...entries.filter((entry) => !activeChildren.includes(entry))];
 	const inspectChild = (id?: string) => {
 		setOpen(false);
@@ -41,17 +45,19 @@ export function SessionTaskActivity({ sessionId }: { sessionId: string }) {
 			<SessionGoalStrip sessionId={sessionId} compact />
 			<Popover open={open} onOpenChange={setOpen}>
 				<PopoverTrigger asChild>
-					<Button variant="ghost" size="sm" className="h-7 max-w-48 gap-1.5 px-2 text-xs" aria-label={t("sessionTask.open")} data-testid="session-task-trigger" data-active={working}>
+					<Button variant="ghost" size="sm" className="h-7 max-w-48 gap-1.5 px-2 text-xs" aria-label={waiting ?? t("sessionTask.open")} title={waiting ?? t("sessionTask.open")} data-testid="session-task-trigger" data-active={working}>
 						{moa.active ? <MessagesSquare size={14} className="text-primary motion-safe:animate-pulse" /> : <ListTodo size={14} className={working ? "text-primary motion-safe:animate-pulse" : "text-muted-foreground"} />}
 						{moa.active ? <span className="truncate">{t("sessionTask.discussionRound", { round: moa.snapshot!.round, rounds: moa.snapshot!.rounds === -1 ? "∞" : moa.snapshot!.rounds })}</span> : activeChildren.length > 0 ? <span className="truncate">{activeChildren.map((entry) => entry.type).join(" · ")}</span> : null}
 						{activeChildren.length > 0 ? <span className="tabular-nums">{activeChildren.length}</span> : null}
+						{waiting ? <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 text-amber-800 dark:text-amber-300">{waiting}</span> : !moa.active && !activeChildren.length && <span className="hidden lg:inline">{t("sessionTask.short")}</span>}
 					</Button>
 				</PopoverTrigger>
-				<PopoverContent align="end" className="w-[min(360px,calc(100vw-24px))] space-y-3 p-3" data-testid="session-task-panel">
+				<PopoverContent align="end" className="max-h-[min(75vh,var(--radix-popover-content-available-height))] w-[min(384px,calc(100vw-24px))] space-y-3 overflow-y-auto overscroll-contain p-3" data-testid="session-task-panel">
 					<div className="flex items-center justify-between gap-2 text-xs">
 						<span className="font-medium">{t("sessionTask.title")}</span>
-						<span className="text-muted-foreground">{working ? t("sessionSubagents.status.running") : t("sessionTask.idle")}</span>
+						<span className="text-muted-foreground">{waiting ?? (working ? t("sessionSubagents.status.running") : t("sessionTask.idle"))}</span>
 					</div>
+					{open && <SessionOverview key={sessionId} sessionId={sessionId} />}
 					{moa.snapshot ? (
 						<Button
 							variant="ghost"

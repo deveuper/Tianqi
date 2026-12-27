@@ -313,10 +313,10 @@ export const ComposerArea = forwardRef<HTMLElement, ComposerAreaProps>(function 
 													/>
 												) : undefined
 											}
-											quickMessagesControl={
+											quickMessagesControl={(modelId) =>
 												/* 快捷消息：点条目插入草稿，条目右侧按钮直发（正文不进草稿，见 useSessionSend 的 overrideText 契约）；
 											   sessionId 供全局快捷键（Ctrl/Cmd+Shift+M）按聚焦栏去重时使用。 */
-												<QuickMessageMenu sessionId={props.sessionId} disabled={composerDisabled} sendDisabled={!composer.delivery.canSendQuickMessage} onInsert={composer.pickers.insertQuickMessage} onSend={composer.delivery.sendQuickMessage} />
+												<QuickMessageMenu key={props.sessionId} modelId={modelId} draft={composer.draft} onAssist={composer.pickers.applyPromptAssist} sessionId={props.sessionId} disabled={composerDisabled} sendDisabled={!composer.delivery.canSendQuickMessage} onInsert={composer.pickers.insertQuickMessage} onSend={composer.delivery.sendQuickMessage} />
 											}
 											modelButtonRef={modelButtonRef}
 											thinkingButtonRef={thinkingButtonRef}

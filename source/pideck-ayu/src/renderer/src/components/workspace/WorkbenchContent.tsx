@@ -37,7 +37,7 @@ export type WorkbenchContentProps = {
 	onCloseEditor: () => void;
 	readContent: (path: string, maxBytes?: number, scope?: ProjectFileAccessScope) => Promise<string>;
 	readOriginalContent: (path: string) => Promise<string>;
-	saveContent: (path: string, content: string, scope?: ProjectFileAccessScope) => Promise<void>;
+	saveContent: (path: string, content: string, scope?: ProjectFileAccessScope, saved?: string) => Promise<void>;
 };
 
 /**

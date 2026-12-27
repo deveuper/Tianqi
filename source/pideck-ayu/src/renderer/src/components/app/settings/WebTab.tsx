@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { RotateCw } from "lucide-react";
 import type { AppSettings, WebNetworkAddress, WebServiceStatusInfo } from "../../../../../shared/types";
@@ -10,13 +10,15 @@ import { Label } from "../../ui-shadcn/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../ui-shadcn/select";
 import { SettingsSection } from "./SettingsStorageTab";
 import { SettingSwitchRow } from "./SettingRows";
+import { isLocalWebHost, isPrivateWebAddress, loopbackHost, webServiceLinks } from "./mobileLink";
 import { cn } from "../../../lib/utils";
 
 type WebTabProps = {
+	saved: AppSettings;
 	draft: AppSettings;
 	updateDraft: (patch: Partial<AppSettings>) => void;
 	webServiceChanging: boolean;
-	onOpenWebService: (port: string) => void;
+	onOpenWebService: (url: string) => void;
 	onRestartWebService: () => void;
 	/** 壳层「取消」递增；本 tab 借此重置端口草稿等局部编辑态 */
 	resetKey: number;
@@ -28,90 +30,74 @@ type WebTabProps = {
  * 服务开关、端口、地址仍写入全局设置草稿，由弹框统一提交。
  */
 export const WebTab = memo(function WebTab(props: WebTabProps) {
-	const { draft, updateDraft } = props;
+	const { saved, draft, updateDraft, webServiceChanging } = props;
 
 	// ── Web 服务端口/网卡/二维码（只在本 tab 展示）──
 	const [webPortDraft, setWebPortDraft] = useState(String(draft.webServicePort));
 	const [webNetworkAddresses, setWebNetworkAddresses] = useState<WebNetworkAddress[]>([]);
-	const [selectedWebAddress, setSelectedWebAddress] = useState("");
-	const [webQrDataUrl, setWebQrDataUrl] = useState("");
+	const [webQr, setWebQr] = useState<{ url: string; dataUrl: string } | null>(null);
 	const [webNetworkLoading, setWebNetworkLoading] = useState(false);
 	const [webStatus, setWebStatus] = useState<WebServiceStatusInfo | null>(null);
 
 	const applyWebPortDraft = () => {
 		const port = Number(webPortDraft);
-		if (Number.isInteger(port) && port >= 1 && port <= 65535 && port !== draft.webServicePort) {
-			updateDraft({ webServicePort: port });
+		if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+			setWebPortDraft(String(port));
+			if (port !== draft.webServicePort) updateDraft({ webServicePort: port });
 		} else {
 			setWebPortDraft(String(draft.webServicePort));
 		}
 	};
 
-	// 网卡地址只在设置弹框内展示；优先局域网 IPv4，VPN/虚拟网卡仍保留为可选入口。
+	// 网络切换或其他窗口重启服务后重新核对网卡与令牌；绝不自动选中某张网卡。
 	useEffect(() => {
-		const loadAddresses = desktopApi.app.networkAddresses;
-		if (typeof loadAddresses !== "function") return;
-		let active = true;
-		setWebNetworkLoading(true);
-		void loadAddresses()
-			.then((addresses) => {
-				if (!active) return;
-				setWebNetworkAddresses(addresses);
-				setSelectedWebAddress((current) => (addresses.some((item) => item.address === current) ? current : (addresses.find((item) => item.isPrivate)?.address ?? addresses[0]?.address ?? "")));
-			})
-			.catch(() => {
-				if (active) setWebNetworkAddresses([]);
-			})
-			.finally(() => {
-				if (active) setWebNetworkLoading(false);
-			});
-		return () => {
-			active = false;
-		};
-	}, []);
-
-	// 服务开启时读取运行状态（含本次启动的令牌）；关闭/失败时清空，二维码回落为不带令牌。
-	// 重启会重生成令牌，故把 webServiceChanging 纳入刷新依赖：重启的 finally 置 false 只发生在
-	// 重启 IPC 成功之后，此刻重拉状态即拿到新令牌，避免二维码带过期令牌。
-	const refreshWebStatus = useCallback(() => {
-		if (!draft.webServiceEnabled) {
+		setWebStatus(null);
+		if (webServiceChanging) return;
+		let generation = 0;
+		const refresh = async () => {
+			const request = ++generation;
+			setWebNetworkLoading(true);
 			setWebStatus(null);
-			return;
-		}
-		void desktopApi.settings
-			.webServiceStatus()
-			.then((status) => setWebStatus(status))
-			.catch(() => setWebStatus(null));
-	}, [draft.webServiceEnabled]);
-	useEffect(() => {
-		refreshWebStatus();
-	}, [refreshWebStatus, webPortDraft, selectedWebAddress, props.webServiceChanging]);
-	// 局域网绑定时二维码附带启动时随机生成的访问令牌；环回绑定不需要令牌。
-	const tokenSuffix = webStatus?.running && webStatus.requiresAuth && webStatus.token ? `?token=${encodeURIComponent(webStatus.token)}` : "";
-	const webAccessUrl = selectedWebAddress ? `http://${selectedWebAddress}:${webPortDraft || draft.webServicePort}${tokenSuffix}` : "";
+			const [addresses, status] = await Promise.all([
+				desktopApi.app.networkAddresses().catch(() => []),
+				saved.webServiceEnabled ? desktopApi.settings.webServiceStatus().catch(() => null) : null,
+			]);
+			if (request !== generation) return;
+			setWebNetworkAddresses(addresses.filter(isPrivateWebAddress));
+			setWebStatus(status);
+			setWebNetworkLoading(false);
+		};
+		void refresh();
+		window.addEventListener("focus", refresh);
+		return () => {
+			generation++;
+			window.removeEventListener("focus", refresh);
+		};
+	}, [saved.webServiceEnabled, saved.webServiceHost, saved.webServicePort, webServiceChanging]);
 
-	// URL 或开关变化时重新编码，二维码只保存 data URL，不把主进程能力暴露给页面。
+	const { origin, openUrl, qrUrl, canRestart } = webServiceLinks(saved, draft, webPortDraft, webServiceChanging ? null : webStatus, webNetworkAddresses);
+	const webQrDataUrl = webQr?.url === qrUrl ? webQr.dataUrl : "";
+
+	// 本地编码；只有与当前有效链接完全匹配的结果才能显示，避免重启后闪现旧码。
 	useEffect(() => {
-		if (!draft.webServiceEnabled || !webAccessUrl) {
-			setWebQrDataUrl("");
-			return;
-		}
+		setWebQr(null);
+		if (!qrUrl) return;
 		let active = true;
-		void QRCode.toDataURL(webAccessUrl, {
+		void QRCode.toDataURL(qrUrl, {
 			width: 192,
 			margin: 1,
 			color: { dark: "#111827", light: "#ffffff" },
 		})
 			.then((dataUrl) => {
-				if (active) setWebQrDataUrl(dataUrl);
+				if (active) setWebQr({ url: qrUrl, dataUrl });
 			})
 			.catch(() => {
-				if (active) setWebQrDataUrl("");
+				if (active) setWebQr(null);
 			});
 		return () => {
 			active = false;
 		};
-	}, [draft.webServiceEnabled, webAccessUrl]);
+	}, [qrUrl]);
 
 	// 壳层「取消」：重置本 tab 局部编辑态（Web 端口草稿）
 	useEffect(() => {
@@ -129,12 +115,23 @@ export const WebTab = memo(function WebTab(props: WebTabProps) {
 				onChange={(checked) => updateDraft({ webServiceEnabled: checked })}
 			/>
 			<div className="mt-2.5 grid gap-2.5">
-				{/* Web 服务地址：主机（只读）+ 端口（可编辑）；shadcn Input + Label，
-            两列均分不再有主机列挤压/过宽问题，主机超长时 Input 内滚动 */}
-				<div className="grid grid-cols-2 gap-2">
+				<div className="grid grid-cols-[minmax(0,1fr)_7rem] gap-2">
 					<div className="min-w-0">
-						<Label className="text-xs font-bold text-text-tertiary">{t("common.host")}</Label>
-						<Input value={draft.webServiceHost} readOnly className="mt-1 font-mono text-sm tabular-nums" />
+						<Label htmlFor="web-service-host" className="text-xs font-bold text-text-tertiary">{t("settings.webServiceHost")}</Label>
+						<Select value={draft.webServiceHost} disabled={webServiceChanging} onValueChange={(host) => updateDraft({ webServiceHost: host })}>
+							<SelectTrigger id="web-service-host" className="mt-1 w-full text-sm tabular-nums">
+								<SelectValue>{draft.webServiceHost} · {isLocalWebHost(draft.webServiceHost) ? t("settings.webLoopbackOnly") : webNetworkAddresses.find((item) => item.address === draft.webServiceHost)?.interfaceName || t("settings.webNoNetworkAddress")}</SelectValue>
+							</SelectTrigger>
+							<SelectContent>
+								<SelectItem value={loopbackHost}>{loopbackHost} · {t("settings.webLoopbackOnly")}</SelectItem>
+								{webNetworkAddresses.map((item) => (
+									<SelectItem key={item.address} value={item.address}>
+										<span className="font-mono">{item.address}</span>
+										<span className="ml-2 text-xs text-muted-foreground">{item.interfaceName} · {t("settings.webLanAddress")}</span>
+									</SelectItem>
+								))}
+							</SelectContent>
+						</Select>
 					</div>
 					<div className="min-w-0">
 						<Label className="text-xs font-bold text-text-tertiary">{t("common.port")}</Label>
@@ -158,18 +155,17 @@ export const WebTab = memo(function WebTab(props: WebTabProps) {
 					</div>
 				</div>
 				<div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-lg border border-border-subtle/70 bg-bg-muted/30 px-3 py-2.5">
-					{/* 服务状态点：开启时 accent 色 + 光晕，关闭时灰 */}
-					<span className={cn("size-2 shrink-0 rounded-full", draft.webServiceEnabled ? "bg-[var(--color-accent)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_12%,transparent)]" : "bg-text-tertiary shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-text-tertiary)_12%,transparent)]")} />
+					<span className={cn("size-2 shrink-0 rounded-full", origin ? "bg-[var(--color-accent)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_12%,transparent)]" : "bg-text-tertiary shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-text-tertiary)_12%,transparent)]")} />
 					<div className="min-w-0">
-						<strong className="block truncate text-caption font-semibold text-text-primary">http://127.0.0.1:{webPortDraft || draft.webServicePort}</strong>
+						<strong className="block truncate text-caption font-semibold text-text-primary">{origin || (webServiceChanging ? t("settings.webOpening") : t("settings.webNotRunning"))}</strong>
 						<small className="mt-0.5 block text-micro text-text-tertiary">{t("settings.localWebHint")}</small>
 					</div>
-					<Button variant="secondary" size="sm" disabled={!draft.webServiceEnabled} onClick={() => props.onOpenWebService(webPortDraft || String(draft.webServicePort))}>
+					<Button variant="secondary" size="sm" disabled={!openUrl} onClick={() => props.onOpenWebService(openUrl)}>
 						{t("common.open")}
 					</Button>
 				</div>
 				<div className="flex justify-end">
-					<Button variant="outline" size="sm" disabled={!draft.webServiceEnabled || props.webServiceChanging} onClick={props.onRestartWebService}>
+					<Button variant="outline" size="sm" disabled={!canRestart || webServiceChanging} onClick={props.onRestartWebService}>
 						<RotateCw className="mr-1.5 size-3.5" aria-hidden="true" />
 						{props.webServiceChanging ? t("settings.webRestarting") : t("settings.webRestartService")}
 					</Button>
@@ -182,37 +178,15 @@ export const WebTab = memo(function WebTab(props: WebTabProps) {
 						</div>
 						{webNetworkLoading && <span className="text-micro text-text-tertiary">{t("settings.webNetworkLoading")}</span>}
 					</div>
-					{webNetworkAddresses.length > 0 ? (
-						<div className="grid gap-1.5">
-							<Label className="text-xs font-bold text-text-tertiary">{t("settings.webQrAddress")}</Label>
-							<Select value={selectedWebAddress} onValueChange={setSelectedWebAddress}>
-								<SelectTrigger className="font-mono text-sm tabular-nums">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									{webNetworkAddresses.map((item) => (
-										<SelectItem key={item.address} value={item.address}>
-											<span className="font-mono">{item.address}</span>
-											<span className="ml-2 text-xs text-muted-foreground">
-												{item.interfaceName}
-												{item.cidr ? ` · /${item.cidr.split("/")[1]}` : ""}
-												{item.isPrivate ? ` · ${t("settings.webLanAddress")}` : ""}
-											</span>
-										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
-						</div>
-					) : (
+					{!webNetworkLoading && !webNetworkAddresses.length && (
 						<p className="text-caption text-text-tertiary">{t("settings.webNoNetworkAddress")}</p>
 					)}
 					{webQrDataUrl ? (
 						<div className="flex flex-wrap items-center gap-3 pt-1">
 							<img src={webQrDataUrl} alt={t("settings.webQrAlt")} className="size-44 rounded-md bg-white p-2" />
 							<div className="min-w-0 flex-1">
-								<code className="block break-all text-caption text-text-primary">{webAccessUrl}</code>
 								<small className="mt-1 block text-micro text-text-tertiary">{t("settings.webQrScanHint")}</small>
-								{webStatus?.running && webStatus.requiresAuth ? <small className="mt-1 block text-micro text-text-tertiary">{t("settings.webQrTokenHint")}</small> : null}
+								<small className="mt-1 block text-micro text-text-tertiary">{t("settings.webQrTokenHint")}</small>
 							</div>
 						</div>
 					) : (

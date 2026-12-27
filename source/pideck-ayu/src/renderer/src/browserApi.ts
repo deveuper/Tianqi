@@ -2,6 +2,7 @@ import type { PiDesktopApi } from "../../preload";
 import type { ChatMessage, SessionCommandResult, SessionRecord, SessionRuntimeEvent, SessionRuntimeInfo, SessionRuntimeTarget } from "../../shared/types";
 import { t } from "./i18n";
 import { createPreviewApi } from "./previewApi";
+import { apiFetch } from "./web/webAuth";
 
 type WebState = {
 	projects: Awaited<ReturnType<PiDesktopApi["projects"]["list"]>>;
@@ -11,13 +12,6 @@ type WebState = {
 };
 
 const base = createPreviewApi();
-
-// Web 服务令牌：从二维码/分享链接的 ?token= 读取一次并持久化到 localStorage，
-// 之后所有 /api 请求统一带 Authorization: Bearer。环回绑定服务端不校验，无令牌时照常工作。
-const WEB_TOKEN_STORAGE_KEY = "pideck-web-token";
-const tokenFromUrl = new URLSearchParams(window.location.search).get("token");
-if (tokenFromUrl) window.localStorage.setItem(WEB_TOKEN_STORAGE_KEY, tokenFromUrl);
-const webToken = window.localStorage.getItem(WEB_TOKEN_STORAGE_KEY);
 
 let state: WebState = {
 	projects: [],
@@ -43,13 +37,11 @@ function isWebState(value: unknown): value is WebState {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-	const response = await fetch(path, {
-		headers: {
-			"content-type": "application/json",
-			...(webToken ? { authorization: `Bearer ${webToken}` } : {}),
-		},
+	const response = await apiFetch(path, {
 		...init,
+		headers: { "content-type": "application/json", ...init?.headers },
 	});
+	if (response.status === 401) throw new Error(t("web.reconnectScan"));
 	let data: unknown;
 	try {
 		data = await response.json();

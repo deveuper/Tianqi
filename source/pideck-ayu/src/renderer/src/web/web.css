@@ -11,8 +11,7 @@
  * 作用域，不影响桌面端。
  *
  * 基础布局在 WebChatApp 用 flex 完成（侧栏 + 主区），
- * 这里只补移动端（≤760px）断点：聊天作为主画面，项目树改为可关闭抽屉，
- * 与旧 A1/A2 的 760px 断点语义保持一致。
+ * 小屏和横屏手机以聊天作为主画面，项目树改为可关闭抽屉。
  */
 
 /* ── dsh-web 设计 token（浅色：官方 dist 原值）────────────────────────── */
@@ -200,9 +199,38 @@
   transform: none;
 }
 
-/* Web 页面复用了桌面 .wechat-shell，但这里是二栏布局；桌面默认纵向 flex 会把 chat-pane 挤出视口。 */
+#root {
+  min-height: 0;
+}
 .app.wechat-shell {
+  position: fixed;
+  top: var(--web-top, 0px);
+  left: 0;
+  height: 100vh;
+  height: var(--web-height, 100dvh);
   flex-direction: row;
+}
+.web-app > .chat-pane,
+.web-app > .chat-list-pane {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.web-app .composer,
+.web-app .chat-header {
+  flex-shrink: 0;
+}
+.web-app .web-reconnect {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  align-items: safe center;
+  max-width: 26rem;
+  padding: 12px 24px;
+  margin: 0 auto;
+  text-align: center;
+  color: var(--color-text-primary);
+  line-height: 1.7;
+  font-size: 16px;
 }
 .app.wechat-shell > .chat-list-pane {
   flex: 0 0 280px;
@@ -222,12 +250,9 @@
   display: none;
 }
 
-@media (max-width: 760px) {
-  .app.wechat-shell {
-    flex-direction: row;
-  }
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   .app.wechat-shell > .chat-list-pane {
-    position: fixed;
+    position: absolute;
     inset: 0 auto 0 0;
     z-index: 50;
     width: min(88vw, 320px);
@@ -240,9 +265,11 @@
     box-shadow: 12px 0 32px rgb(0 0 0 / 18%);
     transform: translateX(-105%);
     transition: transform 180ms ease-out;
+    visibility: hidden;
   }
   .app.wechat-shell > .chat-list-pane.mobile-open {
     transform: translateX(0);
+    visibility: visible;
   }
   .app.wechat-shell > .chat-pane {
     width: 100%;
@@ -254,7 +281,7 @@
     display: inline-flex;
   }
   .mobile-sidebar-backdrop {
-    position: fixed;
+    position: absolute;
     inset: 0;
     z-index: 40;
     display: block;
@@ -271,18 +298,40 @@
     pointer-events: auto;
   }
   .app.wechat-shell .chat-header {
-    align-items: flex-start;
+    align-items: center;
+    row-gap: 2px;
+    padding-block: 4px;
+  }
+  .app.wechat-shell .chat-title-block {
+    flex: 1 1 0;
+  }
+  .app.wechat-shell .chat-title-block > strong {
+    max-width: 100%;
   }
   .app.wechat-shell .chat-header-actions {
     width: 100%;
+    flex-wrap: nowrap;
     justify-content: flex-start;
   }
-  .app.wechat-shell .project-row-actions .project-action {
-    min-width: 32px;
-    min-height: 32px;
+  .web-app .chat-header-actions button[aria-haspopup="dialog"] {
+    flex: 1 1 0;
+    max-width: none;
   }
-  .app.wechat-shell .session-row {
-    min-height: 36px;
+  .web-app .list-toolbar,
+  .web-app :is(.chat-header, .chat-list-pane, .composer, .message-list > section) button,
+  .web-app .message-timeline > button,
+  .web-app .chat-list-pane input,
+  [data-slot="command-item"],
+  [data-slot="select-item"] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .web-app :is(input, textarea),
+  [data-slot="command-input"] {
+    font-size: 16px;
+  }
+  [data-slot="command-list"] {
+    max-height: min(360px, calc(var(--web-height, 100dvh) - 112px));
   }
   .app.wechat-shell .composer {
     padding-right: 8px;
@@ -292,5 +341,38 @@
   .app.wechat-shell .composer-box {
     min-height: 6rem;
     border-radius: 12px;
+  }
+  .web-app .composer textarea {
+    height: 64px;
+    line-height: 22px;
+  }
+  .web-app .composer button {
+    min-width: 64px;
+  }
+  .web-app .composer-hint {
+    white-space: normal;
+  }
+  /* 横屏或弹出软键盘时，给消息和输入框各留一行以上的空间。 */
+  [data-web-compact] .web-app .chat-title-block,
+  [data-web-compact] .web-app .composer-hint {
+    display: none;
+  }
+  [data-web-compact] .web-app .chat-header-actions {
+    flex: 1 1 0;
+  }
+  [data-web-compact] .web-app .composer-box {
+    min-height: 0;
+    flex-direction: row;
+    align-items: center;
+  }
+  [data-web-compact] .web-app .composer-box > div {
+    padding: 4px;
+  }
+  [data-web-compact] .web-app .composer textarea {
+    height: 48px;
+  }
+  [data-web-compact] .web-app .web-reconnect {
+    margin-bottom: 4px;
+    padding: 4px 8px;
   }
 }

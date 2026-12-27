@@ -11,34 +11,13 @@ import type { UIMessage } from "ai";
 import type { AvailableModel, ChatMessage, SessionCommandResult, SessionLaunchPreferences, SessionMessagePage, SessionRuntimeTarget, SessionTargetedValue, UpdateSessionRecordInput } from "../../../shared/types";
 import type { AgentUiResponse } from "../../../shared/types";
 import type { WebState } from "./webTypes";
+import { apiFetch } from "./webAuth";
 
-// Web 服务令牌：与 browserApi 同型（同一 localStorage key），从二维码/分享链接的 ?token= 读取一次并持久化。
-// 之后所有请求统一带 Authorization: Bearer；环回绑定服务端不校验，无令牌时照常工作。
-export const WEB_TOKEN_STORAGE_KEY = "pideck-web-token";
-// Node 测试（loadTsCommonJs 无 window）不执行捕获；浏览器加载时从 ?token= 读取一次并持久化。
-let webToken: string | null = null;
-if (typeof window !== "undefined") {
-	const tokenFromUrl = new URLSearchParams(window.location.search).get("token");
-	if (tokenFromUrl) window.localStorage.setItem(WEB_TOKEN_STORAGE_KEY, tokenFromUrl);
-	webToken = window.localStorage.getItem(WEB_TOKEN_STORAGE_KEY);
-}
-
-/** 请求注入用的鉴权头；无令牌时返回空对象（环回绑定不校验，省略即可）。 */
-export function getWebAuthHeaders(): Record<string, string> {
-	return webToken ? { authorization: `Bearer ${webToken}` } : {};
-}
-
-/** 统一出口：合并鉴权头后转发给 fetch；调用方原有 headers 优先。 */
-function apiFetch(input: string, init?: RequestInit): Promise<Response> {
-	return fetch(input, {
-		...init,
-		headers: { ...getWebAuthHeaders(), ...init?.headers },
-	});
-}
+export { WEB_TOKEN_STORAGE_KEY, getWebAuthHeaders } from "./webAuth";
 
 /** 轮询 /api/state 拿项目/会话/运行态（低频兜底，主数据流走 useChat）。 */
 export async function fetchState(): Promise<WebState> {
-	const res = await apiFetch("/api/state");
+	const res = await apiFetch("/api/state", { signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined });
 	if (!res.ok) throw new Error(`state ${res.status}`);
 	return res.json();
 }

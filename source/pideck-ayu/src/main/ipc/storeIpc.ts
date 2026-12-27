@@ -644,10 +644,10 @@ export function registerStoreIpc({ promptManager, skillManager, xuePromptManager
 		void appLogger.info("extension", "Extensions update command completed", { updated: result.updated, bytes: result.output.length });
 		return result;
 	});
-	ipcMain.handle(ipcChannels.extensionsUpdateOne, async (_event, source: string, checked?: boolean) => {
+	ipcMain.handle(ipcChannels.extensionsUpdateOne, async (_event, source: string, checked?: boolean, targetVersion?: string) => {
 		const validatedSource = requireText(source, "package source", 2048);
 		if (validatedSource.startsWith("-") || /[\r\n\0]/.test(validatedSource)) throw new Error("Invalid package source");
-		const result = checked === true ? await extensionManager.updateCheckedExtension(validatedSource) : await extensionManager.updateExtension(validatedSource);
+		const result = checked === true ? await extensionManager.updateCheckedExtension(validatedSource, targetVersion === undefined ? undefined : requireText(targetVersion, "target version", 256)) : await extensionManager.updateExtension(validatedSource);
 		void appLogger.info("extension", "Extension update-one command completed", { source, updated: result.updated, bytes: result.output.length });
 		return result;
 	});
