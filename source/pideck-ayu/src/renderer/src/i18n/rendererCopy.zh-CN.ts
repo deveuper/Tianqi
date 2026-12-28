@@ -722,6 +722,7 @@ export const zhCN = {
 	"git.discardUntrackedConfirmTitle": "删除未跟踪文件？",
 	"git.discardUntrackedConfirmMessage": "将永久删除未跟踪文件“{path}”。此操作无法撤销。",
 	"git.resizePanes": "调整源代码管理面板高度",
+	"git.followBranch": "跟随当前分支",
 	"git.filterReference": "筛选引用",
 	"git.showCurrentBranch": "仅显示当前分支",
 	"git.showAllBranches": "显示所有分支",

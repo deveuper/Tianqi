@@ -184,6 +184,7 @@ export const ComposerArea = forwardRef<HTMLElement, ComposerAreaProps>(function 
 							attachmentBar={
 								composer.attachments.length > 0 || composer.pasteFiles.files.length > 0 || composer.fileReferences.items.length > 0 ? (
 									<ComposerAttachmentBar
+										editorRef={composer.editor.ref}
 										images={composer.attachments}
 										imageNumbers={composer.images.numbers}
 										onReplace={composer.images.replace}

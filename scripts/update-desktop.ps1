@@ -72,7 +72,7 @@ function Get-DesktopRelease {
     }
     $version = [version]$tag.Substring(1)
     $stem = "Pai-Tianqi-$version-win-x64"
-    foreach ($name in "$stem-Setup.exe","$stem-Setup.exe.sha256","$stem.zip","$stem.zip.sha256") {
+    foreach ($name in "$stem-Setup.exe","$stem-Setup.exe.sha256") {
         $url = "$webRoot/download/$tag/$name"
         if ($null -ne $json) {
             $items = @($release.assets | Where-Object { $_.name -is [string] -and $_.name.Equals($name) })

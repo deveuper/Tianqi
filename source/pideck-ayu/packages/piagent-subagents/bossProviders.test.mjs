@@ -165,6 +165,35 @@ async function setup(t, options) {
 	return { cwd, otherCwd, script, runBossProvider, getBossProviderAvailability };
 }
 
+test('rechecks a replaced CLI script before reporting availability or handing off a task', async (t) => {
+	const { cwd, script, runBossProvider, getBossProviderAvailability } = await setup(t);
+	const provider = 'zcode';
+	assert.equal((await getBossProviderAvailability(provider)).available, true);
+	// Keep the same Node host and path, but remove a required option from the CLI's help.
+	await writeFile(script, fixture.replace('--disallowed-tools', ''));
+	assert.equal((await getBossProviderAvailability(provider)).available, false);
+	await assert.rejects(runBossProvider({ provider, cwd, prompt: 'blocked', allowNativeProfile: true }), { code: 'BOSS_INCOMPATIBLE' });
+	await writeFile(script, fixture);
+	assert.equal((await getBossProviderAvailability(provider)).available, true);
+});
+
+test('reuses DSH probes only while the desktop archive is unchanged', async (t) => {
+	const { cwd, script } = await setup(t);
+	const archive = join(cwd, 'app.asar');
+	const { getBossProviderAvailability } = createBossProviderRunner({
+		commandFor: () => ({ file: process.execPath, args: [script, 'dsh'], archive }),
+	});
+	await writeFile(archive, 'v1');
+	await writeFile(script, "require('node:fs').appendFileSync(__filename + '.probes', 'x');\n" + fixture);
+	const check = async () => assert.equal((await getBossProviderAvailability('dsh')).available, true);
+	await check();
+	await check();
+	assert.equal(await readFile(script + '.probes', 'utf8'), 'x');
+	await writeFile(archive, 'updated');
+	await check();
+	assert.equal(await readFile(script + '.probes', 'utf8'), 'xx');
+});
+
 test('native progress reaches the caller before completion without exposing output, IDs or custom tool names', async (t) => {
 	const { cwd, script, runBossProvider } = await setup(t);
 	await writeFile(script + '.stream', '');

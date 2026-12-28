@@ -104,6 +104,7 @@ export function AddProviderDialog(props: {
 	const [fetchedModelSources, setFetchedModelSources] = useState<Record<string, string>>({});
 	const [savingSelectedModels, setSavingSelectedModels] = useState(false);
 	const connectionRevision = useRef(0);
+	const providerRevision = useRef(0);
 	const modelDraftRevision = useRef(0);
 	const savingSelectedModelsRef = useRef(false);
 	const fetchedModelDraftsRef = useRef<Record<string, ModelItem>>({});
@@ -165,6 +166,7 @@ export function AddProviderDialog(props: {
 		selectedFetchedIdsRef.current = [];
 		detailSpecRequests.current.clear();
 		connectionRevision.current++;
+		providerRevision.current++;
 		setFetching(false);
 		setTesting(false);
 		setFetchError(null);
@@ -207,10 +209,20 @@ export function AddProviderDialog(props: {
 	const canConfirm = nameValid && !duplicate && (!apiKeyUrl.trim() || !!normalizeProviderApiKeyUrl(apiKeyUrl));
 	const canConnect = canConnectModelProvider(baseUrl.trim(), apiKey, api);
 	const connectionProxyMode = isLocalModelEndpoint(baseUrl.trim()) ? "off" : testProxyMode;
+	const invalidateProviderRequests = () => {
+		providerRevision.current++;
+		detailSpecRequests.current.clear();
+		savingSelectedModelsRef.current = false;
+		setSavingSelectedModels(false);
+		setResettingModelKey(null);
+		setTesting(false);
+		setTestResult(null);
+		setCapabilityTests({});
+	};
 	const invalidateConnectionRequests = () => {
 		connectionRevision.current++;
 		setFetching(false);
-		setTesting(false);
+		invalidateProviderRequests();
 		setFetchedModels(null);
 		setSelectedFetchedIds([]);
 		selectedFetchedIdsRef.current = [];
@@ -219,10 +231,7 @@ export function AddProviderDialog(props: {
 		setFetchedModelDrafts({});
 		fetchedModelDraftsRef.current = {};
 		setFetchedModelSources({});
-		detailSpecRequests.current.clear();
 		setFetchError(null);
-		setTestResult(null);
-		setCapabilityTests({});
 	};
 	const changeConnectionField = (setter: (value: string) => void, value: string) => {
 		invalidateConnectionRequests();
@@ -305,11 +314,11 @@ export function AddProviderDialog(props: {
 		if (!fetchedModels || fetchedModelDraftsRef.current[id] || detailSpecRequests.current.has(id)) return;
 		const fetched = fetchedModels.find((item) => item.id === id);
 		if (!fetched) return;
-		const requestRevision = connectionRevision.current;
+		const requestRevision = providerRevision.current;
 		detailSpecRequests.current.set(id, requestRevision);
 		try {
 			const spec = await lookupModelSpecForProvider(baseUrl.trim(), () => desktopApi.projects.getModelSpec(name.trim() || "draft", id, fetched.name, baseUrl.trim())).catch(() => null);
-			if (requestRevision !== connectionRevision.current || detailSelectionRef.current !== `fetched:${id}` || !selectedFetchedIdsRef.current.includes(id) || fetchedModelDraftsRef.current[id]) return;
+			if (requestRevision !== providerRevision.current || detailSelectionRef.current !== `fetched:${id}` || !selectedFetchedIdsRef.current.includes(id) || fetchedModelDraftsRef.current[id]) return;
 			const base = buildModelsFromFetchedSelection([fetched], [id], [])[0] ?? { id, name: fetched.name ?? id };
 			const updates = computeModelSpecPatches(base, spec, baseUrl.trim(), typeof base.api === "string" ? base.api : api);
 			if (updates.length === 0) return;
@@ -379,12 +388,12 @@ export function AddProviderDialog(props: {
 			setSavingSelectedModels(false);
 			return;
 		}
-		const requestRevision = connectionRevision.current;
+		const requestRevision = providerRevision.current;
 		const draftRevision = modelDraftRevision.current;
 		try {
 			const pendingModels = baseModels.filter((model) => !fetchedModelDraftsRef.current[model.id]);
 			const results = await Promise.all(pendingModels.map((model) => lookupModelSpecForProvider(baseUrl.trim(), () => desktopApi.projects.getModelSpec(name.trim() || "draft", model.id, model.name, baseUrl.trim())).catch(() => null)));
-			if (requestRevision !== connectionRevision.current) return;
+			if (requestRevision !== providerRevision.current) return;
 			if (draftRevision !== modelDraftRevision.current) {
 				showNotice(t("config.providerModelDraftChangedDuringSave"));
 				return;
@@ -414,8 +423,10 @@ export function AddProviderDialog(props: {
 			});
 			showNotice(filledCount > 0 ? t("config.modelsSavedWithSpecs", { count: filledCount }) : t("config.modelsSavedFromFetch", { count: newModels.length }), filledCount > 0 ? 3000 : undefined);
 		} finally {
-			savingSelectedModelsRef.current = false;
-			setSavingSelectedModels(false);
+			if (requestRevision === providerRevision.current) {
+				savingSelectedModelsRef.current = false;
+				setSavingSelectedModels(false);
+			}
 		}
 	};
 
@@ -428,18 +439,18 @@ export function AddProviderDialog(props: {
 		const model = modelsRef.current[index];
 		if (!model) return;
 		setResettingModelKey(String(index));
-		const requestRevision = connectionRevision.current;
+		const requestRevision = providerRevision.current;
 		try {
 			let listing: FetchedModel | undefined;
 			if (canConnect) {
 				const result = await desktopApi.config.fetchModels(baseUrl.trim(), apiKey.trim(), api || undefined, userAgent.trim() ? { "User-Agent": userAgent.trim() } : undefined, connectionProxyMode);
-				if (requestRevision !== connectionRevision.current) return;
+				if (requestRevision !== providerRevision.current) return;
 				if (result.success && result.models) {
 					listing = result.models.find((item) => item.id === model.id);
 				}
 			}
 			const spec = await lookupModelSpecForProvider(baseUrl.trim(), () => desktopApi.projects.getModelSpec(name.trim() || "draft", model.id, model.name, baseUrl.trim())).catch(() => null);
-			if (requestRevision !== connectionRevision.current) return;
+			if (requestRevision !== providerRevision.current) return;
 			if (modelsRef.current[index] !== model) return;
 			const effectiveApi = typeof model.api === "string" ? model.api : api;
 			const template = mergeAdaptiveModelTemplate(listing, spec, model.id, baseUrl.trim(), effectiveApi);
@@ -447,9 +458,9 @@ export function AddProviderDialog(props: {
 			setModels((prev) => prev.map((current, j) => (j === index && current === model ? nextModel : current)));
 			showNotice(reset ? template.matchedId ? t("config.modelResetAdaptiveDone", { model: template.matchedId }) : t("config.modelResetAdaptiveKept") : template.thinkingLevelMap ? t("config.providerModelDiscoverDone") : t("config.providerModelDiscoverUnknown"), 3000);
 		} catch (error) {
-			if (requestRevision === connectionRevision.current) showNotice(String(error), 5000, "error");
+			if (requestRevision === providerRevision.current) showNotice(String(error), 5000, "error");
 		} finally {
-			setResettingModelKey(null);
+			if (requestRevision === providerRevision.current) setResettingModelKey(null);
 		}
 	};
 
@@ -459,9 +470,9 @@ export function AddProviderDialog(props: {
 		if (!trimmed) return;
 		const model = modelsRef.current[index];
 		if (!model || model.id !== trimmed) return;
-		const requestRevision = connectionRevision.current;
+		const requestRevision = providerRevision.current;
 		const spec = await lookupModelSpecForProvider(baseUrl.trim(), () => desktopApi.projects.getModelSpec(name.trim() || "draft", trimmed, model.name, baseUrl.trim()));
-		if (requestRevision !== connectionRevision.current) return;
+		if (requestRevision !== providerRevision.current) return;
 		if (modelsRef.current[index] !== model || model.id !== trimmed) return;
 		const updates = computeModelSpecPatches(model, spec, baseUrl.trim(), typeof model.api === "string" ? model.api : api);
 		if (updates.length === 0) return;
@@ -507,7 +518,7 @@ export function AddProviderDialog(props: {
 		}
 		setTesting(true);
 		setTestResult(null);
-		const requestRevision = connectionRevision.current;
+		const requestRevision = providerRevision.current;
 		try {
 			const providerName = trimmedName || "draft";
 			// 草稿可能尚无模型行：探针按 --model 直测，塞一个最小条目保证 pi 能解析 provider
@@ -521,13 +532,13 @@ export function AddProviderDialog(props: {
 				models: models.length > 0 ? models : [{ id: modelId, name: modelId }],
 			});
 			const result = await desktopApi.config.testProvider(providerName, modelId, probeProvider, apiKey.trim(), connectionProxyMode);
-			if (requestRevision !== connectionRevision.current) return;
+			if (requestRevision !== providerRevision.current) return;
 			setTestResult(result);
 		} catch (error) {
-			if (requestRevision !== connectionRevision.current) return;
+			if (requestRevision !== providerRevision.current) return;
 			setTestResult({ success: false, error: error instanceof Error ? error.message : String(error) });
 		} finally {
-			if (requestRevision === connectionRevision.current) setTesting(false);
+			if (requestRevision === providerRevision.current) setTesting(false);
 		}
 	};
 
@@ -535,7 +546,7 @@ export function AddProviderDialog(props: {
 		const testKey = `${model.id}::${kind}`;
 		if (!canConnect || !model.id.trim() || capabilityTests[testKey]?.pending) return;
 		setCapabilityTests((previous) => ({ ...previous, [testKey]: { pending: true } }));
-		const requestRevision = connectionRevision.current;
+		const requestRevision = providerRevision.current;
 		const modelRevision = modelDraftRevision.current;
 		try {
 			const probeModel: ModelItem = kind === "image" ? { ...model, input: [...new Set([...(model.input ?? ["text"]), "text", "image"])] } : kind === "reasoning" ? { ...model, reasoning: true } : { ...model };
@@ -549,10 +560,10 @@ export function AddProviderDialog(props: {
 				models: [probeModel],
 			});
 			const result = await desktopApi.config.testProvider(trimmedName || "draft", model.id, probeProvider, apiKey.trim(), connectionProxyMode, kind);
-			if (requestRevision !== connectionRevision.current || modelRevision !== modelDraftRevision.current) return;
+			if (requestRevision !== providerRevision.current || modelRevision !== modelDraftRevision.current) return;
 			setCapabilityTests((previous) => ({ ...previous, [testKey]: { pending: false, result } }));
 		} catch (error) {
-			if (requestRevision !== connectionRevision.current || modelRevision !== modelDraftRevision.current) return;
+			if (requestRevision !== providerRevision.current || modelRevision !== modelDraftRevision.current) return;
 			setCapabilityTests((previous) => ({ ...previous, [testKey]: { pending: false, result: { success: false, testKind: kind, error: error instanceof Error ? error.message : String(error) } } }));
 		}
 	};
@@ -636,7 +647,11 @@ export function AddProviderDialog(props: {
 								value={name}
 								className="h-10 min-w-0 rounded-lg border border-border-subtle bg-bg-panel px-3 text-sm text-text-primary"
 								placeholder={t("config.providerNamePlaceholder")}
-								onChange={(e) => changeConnectionField(setName, e.target.value)}
+								onChange={(e) => {
+									// 探针和目录补全使用供应商名称，/models 请求和已编辑的勾选项与名称无关。
+									invalidateProviderRequests();
+									setName(e.target.value);
+								}}
 								onKeyDown={(e) => {
 									if (e.key === "Enter") submit();
 								}}

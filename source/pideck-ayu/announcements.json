@@ -2,6 +2,15 @@
   "version": 1,
   "announcements": [
     {
+      "id": "deve-release-1-0-40",
+      "title": "派天启 1.0.40 · Git 分支跟随与输入体验改进",
+      "body": "Git 历史默认跟随当前分支。删除附件后可从原光标位置继续输入，修改供应商名称也能保留已勾选的模型和编辑中的配置。\n\nBoss 在外部工具升级后重新检查兼容性。请安装到新空目录，保留原目录与 data。\n\n[下载与校验文件](https://github.com/deveuper/Tianqi/releases/tag/v1.0.40) · [完整更新说明](https://deveuper.github.io/release-notes/pai-tianqi-1.0.40.html)",
+      "level": "info",
+      "category": "notice",
+      "publishedAt": "2026-12-29T06:40:30+08:00",
+      "effectiveUntil": "2027-03-29T06:40:30+08:00"
+    },
+    {
       "id": "deve-release-1-0-39",
       "title": "派天启 1.0.39 · 一键提示与 Magpie 网关",
       "body": "输入框新增魔杖按钮。点一下插入提示，再点一下撤销。右键魔杖或打开「快捷消息 → 破甲助手」，可以预览提示，选择适配模型和场景。提示只写入草稿，确认后再发送。\n\n新增 Magpie 网关预设，支持识别模型思考档位和图片输入。改进 Boss 常用接收方和手机端待办，修复摘要漏存和跨会话旧表单残留。\n\n随包 Pi 1.12.0。请安装到新的空目录，保留旧目录与 data。\n\n[下载与校验文件](https://github.com/deveuper/Tianqi/releases/tag/v1.0.39) · [完整更新说明](https://deveuper.github.io/release-notes/pai-tianqi-1.0.39.html)",

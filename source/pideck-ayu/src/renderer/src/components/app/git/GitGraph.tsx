@@ -365,7 +365,12 @@ export function SourceControlGraph(props: GitGraphProps) {
 	const [totalCount, setTotalCount] = useState(0);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [ref, setRef] = useState("");
+	// "*" cannot occur in a Git branch name. Keep follow mode distinct from explicit "all" and pinned branches.
+	const [selection, setSelection] = useState("*");
+	const current = props.currentBranch || "HEAD";
+	const branch = selection === "*" ? props.currentBranch : selection;
+	// A tag and a branch may share a short name. Resolve only local heads, or HEAD when detached.
+	const ref = selection === "" ? "" : branch ? "refs/heads/" + branch : "HEAD";
 	const [expandedHashes, setExpandedHashes] = useState<Set<string>>(() => new Set());
 	const [detailStates, setDetailStates] = useState<Record<string, CommitDetailState>>({});
 	const [hover, setHover] = useState<CommitHoverState | null>(null);
@@ -488,7 +493,7 @@ export function SourceControlGraph(props: GitGraphProps) {
 		setTotalCount(0);
 		setError(null);
 		setLoading(false);
-		setRef("");
+		setSelection("*");
 		resetCommitDetails();
 	}, [props.projectId, resetCommitDetails]);
 
@@ -539,7 +544,8 @@ export function SourceControlGraph(props: GitGraphProps) {
 	/** 右键操作loading */
 	const [contextMenuLoading, setContextMenuLoading] = useState<string | null>(null);
 	/** 加载更多的计数（每次加 30） */
-	const [loadCount, setLoadCount] = useState(30);
+	const [page, setPage] = useState({ ref, count: 30 });
+	const loadCount = page.ref === ref ? page.count : 30;
 
 	/** 右键菜单关闭 */
 	const closeContextMenu = useCallback(() => setContextMenu(null), []);
@@ -666,16 +672,17 @@ export function SourceControlGraph(props: GitGraphProps) {
 			<PaneHeader id={`${props.paneIdPrefix}-graph`} title={t("git.sourceControlGraph")} count={totalCount} open={props.open} onToggle={props.onToggle}>
 				{props.historyRepoOptions && props.historyRepoOptions.length > 1 && props.onSelectHistoryRepo && <GitCompactFilter value={props.historyRepoPath ?? ""} ariaLabel={t("git.switchRepository")} options={props.historyRepoOptions} onChange={props.onSelectHistoryRepo} className="max-w-[8.5rem]" />}
 				<GitCompactFilter
-					value={ref}
+					value={selection}
 					ariaLabel={t("git.filterReference")}
 					options={[
+						{ value: "*", label: t("git.followBranch") + " · " + current },
 						{ value: "", label: t("common.all") },
 						...props.branches.map((branch) => ({
 							value: branch,
 							label: branch,
 						})),
 					]}
-					onChange={(value) => setRef(value)}
+					onChange={setSelection}
 				/>
 				<Button type="button" variant="ghost" size="icon-sm" className="size-7" title={t("common.refresh")} aria-label={t("common.refresh")} onClick={() => void load()}>
 					<RefreshCw size={14} />
@@ -762,15 +769,15 @@ export function SourceControlGraph(props: GitGraphProps) {
 									</div>
 								);
 							})}
-							{/* "加载更多"按钮放在列表底部；当返回的提交数等于当前请求数时，可能还有更多可加载 */}
-							{commits.length === loadCount && commits.length > 0 && (
+							{/* "加载更多"按钮放在列表底部；计数查询失败返回 0，仍允许继续分页 */}
+							{commits.length === loadCount && (totalCount === 0 || commits.length < totalCount) && (
 								<Button
 									type="button"
 									variant="ghost"
 									size="sm"
 									className="w-full border border-dashed border-border-subtle py-2 text-xs text-text-secondary transition-colors duration-150 hover:bg-bg-hover hover:text-text-primary"
 									onClick={() => {
-										setLoadCount((prev) => prev + 30);
+										setPage({ ref, count: loadCount + 30 });
 									}}
 								>
 									{t("git.loadMore")}

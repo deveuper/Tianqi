@@ -77,7 +77,7 @@ async function findDshDesktop(directories) {
 		const asar = join(root, 'resources', 'app.asar');
 		if (await executable(file) && await executable(asar)) {
 			const cli = join(asar, 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js');
-			return { file, args: ['--expose-internals', cli], env: { ELECTRON_RUN_AS_NODE: '1' } };
+			return { file, args: ['--expose-internals', cli], archive: asar, env: { ELECTRON_RUN_AS_NODE: '1' } };
 		}
 	}
 }
@@ -426,8 +426,16 @@ export function createBossProviderRunner({ commandFor = resolveCommand, timeoutM
 		if (!command || !isAbsolute(command.file) || /\.(?:bat|cmd|ps1)$/i.test(command.file)) {
 			throw providerError(provider, 'BOSS_NOT_INSTALLED', '找不到可直接运行的 CLI。');
 		}
-		const info = await stat(command.file).catch(() => undefined);
-		const fingerprint = JSON.stringify([command.file, command.args, info?.mtimeMs, info?.size]);
+		// Node/Electron may stay unchanged across CLI upgrades. DSH's entry is
+		// virtual, so track its containing archive instead of statting inside it.
+		const entry = command.archive ?? command.args?.find(isAbsolute);
+		const files = entry ? [command.file, entry] : [command.file];
+		const stamps = await Promise.all(files.map(async (file) => {
+			const info = await stat(file, { bigint: true }).catch(() => undefined);
+			if (!info?.isFile()) throw providerError(provider, 'BOSS_NOT_INSTALLED', '找不到可直接运行的 CLI。');
+			return [file, String(info.ino), String(info.mtimeNs), String(info.size)];
+		}));
+		const fingerprint = JSON.stringify([command.args, stamps]);
 		const previous = checked.get(provider);
 		if (previous?.fingerprint === fingerprint) return { command, supportsStream: previous.supportsStream };
 		let supportsStream = false;

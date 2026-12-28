@@ -723,6 +723,7 @@ export const enUS: Record<TranslationKey, string> = {
 	"git.discardUntrackedConfirmTitle": "Delete untracked file?",
 	"git.discardUntrackedConfirmMessage": "Permanently delete the untracked file “{path}”? This cannot be undone.",
 	"git.resizePanes": "Resize Source Control panes",
+	"git.followBranch": "Follow checkout",
 	"git.filterReference": "Filter reference",
 	"git.showCurrentBranch": "Show Current Branch",
 	"git.showAllBranches": "Show All Branches",
